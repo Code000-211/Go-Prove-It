@@ -26,6 +26,16 @@ func (t *target) block(stmts []ast.Stmt, vars map[string]*expr) (*expr, error) {
 			if err := t.loop(s, vars); err != nil {
 				return nil, err
 			}
+			if hit := vars[returned]; hit != nil {
+				value := vars[resultValue]
+				delete(vars, returned)
+				delete(vars, resultValue)
+				rest, err := t.under(negate(hit), func() (*expr, error) { return t.block(stmts[i+1:], vars) })
+				if err != nil {
+					return nil, err
+				}
+				return selectValue(hit, value, rest), nil
+			}
 		case *ast.ReturnStmt:
 			if !last || len(v.Results) != 1 {
 				return nil, fmt.Errorf("expected a single terminal return")
@@ -152,14 +162,43 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 					_, present, err := t.mapRead(&ast.IndexExpr{X: v.Args[0], Index: v.Args[1]}, vars, nil)
 					return present, err
 				}
-			case "triangle":
+			case "pow":
+				if len(v.Args) == 2 {
+					a, err := t.lowerExpr(v.Args[0], vars, nil)
+					if err != nil {
+						return nil, err
+					}
+					b, err := t.lowerExpr(v.Args[1], vars, nil)
+					if err != nil {
+						return nil, err
+					}
+					if a.bits != 0 && b.bits != 0 {
+						return node("pow", -1, a, b), nil
+					}
+				}
+			case "triangle", "sumSquares", "sumCubes", "factorial":
 				if len(v.Args) == 1 {
 					x, err := t.lowerExpr(v.Args[0], vars, nil)
 					if err != nil {
 						return nil, err
 					}
-					if x.bits != 0 && !containsOp(x, "triangle") {
-						return node("triangle", -1, x), nil
+					if x.bits != 0 && !containsOp(x, fn.Name) {
+						return node(fn.Name, -1, x), nil
+					}
+				}
+			case "indexOf", "contains":
+				if len(v.Args) == 2 {
+					seq := t.sequences[ident(v.Args[0])]
+					key, err := t.lowerExpr(v.Args[1], vars, nil)
+					if err != nil {
+						return nil, err
+					}
+					if seq != nil && t.indexed && (seq.elem == 0) == (key.bits == 0) {
+						index := findIndex(seq.length.index, seq.length, key)
+						if fn.Name == "contains" {
+							return node("<", 0, index, seq.length), nil
+						}
+						return index, nil
 					}
 				}
 			case "sum":
@@ -225,12 +264,14 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 		if a.bits != 0 && a.bits == b.bits {
 			return node(op, 0, args...), nil
 		}
+	case "/", "%":
+		if a.bits != 0 && a.bits != indexBits && b.bits == a.bits && b.op == "lit" && !literal(b, "0") {
+			return node(op, a.bits, a, b), nil
+		}
+		return nil, fmt.Errorf("division and remainder require a positive constant divisor")
 	case "+", "-", "*", "min", "max":
 		if a.bits == indexBits {
 			return nil, fmt.Errorf("signed int arithmetic is unsupported")
-		}
-		if info != nil && op == "*" && a.op != "lit" && b.op != "lit" {
-			return nil, fmt.Errorf("multiplication requires a constant operand")
 		}
 		if a.bits != 0 && a.bits == b.bits {
 			return node(op, a.bits, args...), nil
@@ -255,7 +296,7 @@ func supportedConstant(e ast.Expr) bool {
 		return v.Op == token.NOT && supportedConstant(v.X)
 	case *ast.BinaryExpr:
 		switch v.Op.String() {
-		case "+", "-", "*", "<", ">", "<=", ">=", "==", "!=", "&&", "||":
+		case "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=", "&&", "||":
 			return supportedConstant(v.X) && supportedConstant(v.Y)
 		}
 	case *ast.CallExpr:

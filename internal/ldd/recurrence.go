@@ -99,15 +99,26 @@ func (r leanModel) state(es []*expr) string {
 }
 
 func containsOp(e *expr, op string) bool {
-	if e.op == op {
-		return true
-	}
-	for _, a := range e.args {
-		if containsOp(a, op) {
+	seen := map[int]bool{}
+	var visit func(*expr) bool
+	visit = func(x *expr) bool {
+		if x.op == op {
 			return true
 		}
+		if x.op == "fold" {
+			if seen[x.group] {
+				return false
+			}
+			seen[x.group] = true
+		}
+		for _, a := range x.args {
+			if visit(a) {
+				return true
+			}
+		}
+		return false
 	}
-	return false
+	return visit(e)
 }
 
 func (r leanModel) definitions(out *strings.Builder, t *target) {
@@ -115,6 +126,12 @@ func (r leanModel) definitions(out *strings.Builder, t *target) {
 	// accumulator. Keep the public theorem and diagnostic names unchanged.
 	r.local = true
 	r.inputs = strings.ReplaceAll(r.inputs, " x", " _x")
+	if r.uses(t, "find") {
+		out.WriteString(strings.ReplaceAll(searchProof, "gpiINDEX", r.prefix))
+	}
+	if r.uses(t, "factorial") {
+		fmt.Fprintf(out, "def %s_factorial : Nat → Nat\n  | 0 => 1\n  | k + 1 => %s_factorial k * (k + 1)\n\n", r.prefix, r.prefix)
+	}
 	if r.uses(t, "sum") {
 		fmt.Fprintf(out, "def %s_sum (xs : Nat → Nat) : Nat → Nat\n  | 0 => 0\n  | i + 1 => %s_sum xs i + xs i\n\n", r.prefix, r.prefix)
 	}
@@ -257,6 +274,9 @@ func (r leanModel) prove(out *strings.Builder, t *target) {
 		inner, binders := r.context(f)
 		inner.proveFold(out, t, f, binders)
 	}
+	if len(t.folds) > 0 {
+		r.sumBounds(out, t)
+	}
 	if len(t.folds) > 0 && containsOp(t.spec, "*") {
 		r.productFacts(out, t)
 	}
@@ -269,6 +289,17 @@ func (r leanModel) prove(out *strings.Builder, t *target) {
 		out.WriteString("  all_goals first | omega | (split <;> grind +verbose) | grind +verbose\n")
 	} else {
 		out.WriteString("  all_goals first | omega | grind +verbose\n")
+	}
+}
+
+// The prefix functions in a candidate are recursive on its length.
+// Unfold one equation in both the base and the successor case.
+func (r leanModel) unfoldPrefix(out *strings.Builder, inv string) {
+	for _, op := range []string{"find", "factorial", "sum"} {
+		name := r.prefix + "_" + op
+		if strings.Contains(inv, name+" ") {
+			fmt.Fprintf(out, "      all_goals try rw [%s]\n", name)
+		}
 	}
 }
 
@@ -290,9 +321,7 @@ func (r leanModel) proveFold(out *strings.Builder, t *target, f *expr, binders s
 	fmt.Fprintf(out, "  have inv%d%s (_k : Nat)%s : %s = %s := by\n", f.group, binders, hypotheses, r.call(f, "_k"), inv)
 	out.WriteString("    induction _k with\n")
 	fmt.Fprintf(out, "    | zero =>\n      rw [%s]\n", name)
-	if strings.Contains(inv, "_sum ") {
-		fmt.Fprintf(out, "      all_goals try rw [%s_sum]\n", r.prefix)
-	}
+	r.unfoldPrefix(out, inv)
 	out.WriteString("      all_goals first | omega | grind +verbose\n")
 	out.WriteString("    | succ k ih =>\n")
 	fmt.Fprintf(out, "      rw [%s]\n", name)
@@ -309,12 +338,37 @@ func (r leanModel) proveFold(out *strings.Builder, t *target, f *expr, binders s
 			fmt.Fprintf(out, "      all_goals try rw [inv%d]\n", child.group)
 		}
 	}
-	if strings.Contains(inv, "_sum ") {
-		fmt.Fprintf(out, "      all_goals try rw [%s_sum]\n", r.prefix)
+	r.searchFacts(out, f, "k")
+	r.unfoldPrefix(out, inv)
+	if r.uses(t, "sumSquares") {
+		fmt.Fprintf(out, "      all_goals have _sqNext := %s_squaresStep k\n      all_goals have _sqPrior := %s_squaresPrev k\n", r.prefix, r.prefix)
+	}
+	if r.uses(t, "sumCubes") {
+		fmt.Fprintf(out, "      all_goals have _cuNext := %s_cubeStep k\n      all_goals have _cuPrior := %s_cubePrev k\n", r.prefix, r.prefix)
+	}
+	if r.uses(t, "pow") {
+		out.WriteString("      all_goals try rw [Nat.pow_succ]\n")
+	}
+	if containsOp(t.impl, "%") && containsOpInSteps(f, "%") {
+		fmt.Fprintf(out, "      all_goals have _odd := %s_oddStep k\n", r.prefix)
+	}
+	if containsOpInSteps(f, "*") {
+		out.WriteString(`      all_goals try simp only
+      all_goals try simp only [Nat.mod_add_mod]
+      all_goals try simp only [Nat.mod_mul_mod]
+      all_goals try simp only [Nat.mul_mod_mod]
+      all_goals try simp only [Nat.mod_mul_mod]
+      all_goals try simp only [Nat.mod_add_mod]
+      all_goals try simp only [Nat.add_mod_mod]
+      all_goals try simp only [Prod.mk.injEq]
+`)
 	}
 	tri := r.uses(t, "triangle")
 	if tri {
 		fmt.Fprintf(out, "      all_goals have _next := %s_step k\n      all_goals have _prior := %s_prev k\n", r.prefix, r.prefix)
+		if containsOpInSteps(f, "if") {
+			fmt.Fprintf(out, "      all_goals have _earlier := %s_prev (k-1)\n", r.prefix)
+		}
 		if f.depth() == 0 {
 			m := t.upper(f.args[0])
 			fmt.Fprintf(out, "      all_goals have _product : k * (k + 1) ≤ %s * %s := Nat.mul_le_mul (by omega) (by omega)\n", m, m)
@@ -329,6 +383,11 @@ func (r leanModel) proveFold(out *strings.Builder, t *target, f *expr, binders s
 	if tri && containsOp(t.spec, "*") {
 		r.normalizeProducts(out, f)
 	}
+	// A nested exit can depend on a fixed condition in this
+	// induction, such as whether the inner range contains a column.
+	if guard := r.exitGuard(f); guard != nil {
+		fmt.Fprintf(out, "      all_goals try omega\n      all_goals by_cases _reached : %s\n      all_goals try simp [*]\n", r.term(guard))
+	}
 	out.WriteString("      all_goals first | omega | grind +verbose\n")
 	if f.depth() > 0 {
 		return
@@ -338,6 +397,7 @@ func (r leanModel) proveFold(out *strings.Builder, t *target, f *expr, binders s
 		fmt.Fprintf(out, "  have _prior%d := %s_prev %s\n", f.group, r.prefix, n)
 		fmt.Fprintf(out, "  have _total%d : %s * (%s + 1) ≤ %s * (%s + 1) := Nat.mul_le_mul (by omega) (by omega)\n", f.group, n, n, m, m)
 	}
+	r.searchFacts(out, f, n)
 	fmt.Fprintf(out, "  have _end%d := inv%d %s (Nat.le_refl _)\n", f.group, f.group, n)
 }
 
@@ -348,4 +408,19 @@ func containsOpInSteps(f *expr, op string) bool {
 		}
 	}
 	return false
+}
+
+func (r leanModel) exitGuard(f *expr) *expr {
+	if f.scope == nil || f.scope.control == nil {
+		return nil
+	}
+	c := f.scope.control
+	if c.breakIndex >= 0 && c.returnIndex >= 0 {
+		return nil
+	}
+	seen := r.candidates[f.group][max(c.returnIndex, c.breakIndex)]
+	if seen != nil && seen.op == "if" && !containsOp(seen.args[0], "prefix") {
+		return seen.args[0]
+	}
+	return nil
 }

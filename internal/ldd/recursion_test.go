@@ -104,7 +104,7 @@ func TestRejectBadRecursion(t *testing.T) {
 		{signature + guard + "F(n-2, x) }", zeroBound},
 		{signature + guard + "F(n-1, x+1) }", zeroBound},
 		{signature + guard + "F(n-1, x) + F(n-1, x) }", zeroBound},
-		{signature + guard + "F(n-1, x) / 2 }", zeroBound},
+		{signature + guard + "F(n-1, x) / x }", zeroBound},
 		{signature + "{ if n == 0 { return F(n-1, x) }; return x }", zeroBound},
 		{signature + "{ if x == 0 { return x }; return F(n-1, x) }", zeroBound},
 		{signature + "{ if n:=x; n == 0 { return x }; return F(n-1, x) }", zeroBound},

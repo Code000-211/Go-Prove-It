@@ -191,9 +191,14 @@ func (t *target) sampleSlices() {
 		}
 		samples[s.length.index] = s.samples
 	}
+	seenExpr := map[*expr]bool{}
 	var visit func(*expr)
 	visit = func(e *expr) {
-		if (e.op == "read" || e.op == "sum") && len(e.args) == 1 {
+		if seenExpr[e] {
+			return
+		}
+		seenExpr[e] = true
+		if (e.op == "read" || e.op == "sum") && len(e.args) == 1 || e.op == "find" && len(e.args) == 2 {
 			e.args = append(e.args, samples[e.index]...)
 		}
 		for _, a := range e.args {

@@ -12,6 +12,7 @@ import (
 // binds it. A nested call can therefore distinguish i from j and the state
 // at the start of the row from the state at the start of the column.
 type loopScope struct {
+	control      *loopControl
 	parent       *loopScope
 	depth, arity int
 	fixed        []string
@@ -160,6 +161,8 @@ func loopWrites(body []ast.Stmt, outer map[string]*expr) []string {
 				collect(a.Body.List)
 				if other, ok := a.Else.(*ast.BlockStmt); ok {
 					collect(other.List)
+				} else if nested, ok := a.Else.(*ast.IfStmt); ok {
+					collect([]ast.Stmt{nested})
 				}
 			case *ast.IncDecStmt:
 				name = ident(a.X)
@@ -186,7 +189,7 @@ func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
 	// Lower one symbolic step. The previous state is read simultaneously,
 	// then assignments update the step environment in Go statement order.
 	names := loopWrites(p.body, vars)
-	scope := &loopScope{parent: t.scope, arity: max(1, len(names)), fixed: p.fixed, index: p.index, value: p.value}
+	scope := &loopScope{parent: t.scope, control: controlFields(p.body, len(names)), fixed: p.fixed, index: p.index, value: p.value}
 	if scope.parent != nil {
 		scope.depth = scope.parent.depth + 1
 	}
@@ -196,8 +199,11 @@ func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
 	args := []*expr{p.bound}
 	for i, name := range names {
 		args = append(args, vars[name])
-		env[name] = &expr{op: "prev", bits: vars[name].bits, index: i, scope: scope}
+		env[name] = scope.prior(i, vars[name].bits)
 	}
+	args = scope.startControl(args, t.result)
+	scope.arity = max(1, len(args)-1)
+	env[running], env[broken], env[returned], env[resultValue] = boolean(true), boolean(false), boolean(false), zero(t.result)
 	idx := &expr{op: "iter", bits: p.bound.bits, scope: scope}
 	if p.index != nil && p.index.Name != "_" {
 		env[p.index.Name] = idx
@@ -210,22 +216,37 @@ func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
 		}
 		env[p.value.Name] = v
 	}
-	if err := t.iteration(p.body, env); err != nil {
+	if scope.control != nil {
+		_, err = t.under(negate(scope.control.stopped), func() (*expr, error) { return nil, t.iteration(p.body, env) })
+	} else {
+		err = t.iteration(p.body, env)
+	}
+	if err != nil {
 		return err
 	}
 	for _, name := range names {
 		args = append(args, env[name])
 	}
-	if len(names) == 0 {
+	args = scope.finishControl(args, env)
+	if len(args) == 1 {
 		// Even a loop without assignments can panic while testing a guard.
 		args = append(args, zero(8), &expr{op: "prev", bits: 8, scope: scope})
 	}
 	first := &expr{op: "fold", bits: args[1].bits, group: len(t.folds), scope: scope, args: args}
-	for i, name := range names {
+	field := func(i int) *expr {
 		if i == 0 {
-			vars[name] = first
-		} else {
-			vars[name] = &expr{op: "fold", bits: args[i+1].bits, group: first.group, index: i, scope: scope, args: args}
+			return first
+		}
+		return &expr{op: "fold", bits: args[i+1].bits, group: first.group, index: i, scope: scope, args: args}
+	}
+	for i, name := range names {
+		vars[name] = field(i)
+	}
+	if c := scope.control; c != nil && c.returnIndex >= 0 {
+		vars[returned] = field(c.returnIndex)
+		vars[resultValue] = field(c.returnIndex + 1)
+		if scope.parent != nil {
+			vars[running] = negate(vars[returned])
 		}
 	}
 	t.folds = append(t.folds, first)
@@ -242,12 +263,14 @@ func (t *target) loopBranch(s *ast.IfStmt, env map[string]*expr) error {
 		return fmt.Errorf("loop guards cannot declare variables")
 	}
 	var other []ast.Stmt
-	if s.Else != nil {
-		b, ok := s.Else.(*ast.BlockStmt)
-		if !ok {
-			return fmt.Errorf("expected an else block")
-		}
-		other = b.List
+	switch x := s.Else.(type) {
+	case *ast.BlockStmt:
+		other = x.List
+	case *ast.IfStmt:
+		other = []ast.Stmt{x}
+	case nil:
+	default:
+		return fmt.Errorf("expected an else block")
 	}
 	cond, err := t.lowerExpr(s.Cond, env, t.info)
 	if err != nil {
@@ -266,28 +289,24 @@ func (t *target) loopBranch(s *ast.IfStmt, env map[string]*expr) error {
 	if err != nil {
 		return err
 	}
-	for name, old := range env {
-		// Both arms may assign the same expression, e.g. a parameter.
-		// In that case the shared value can differ from the old binding.
-		v := yes[name]
-		if v != no[name] {
-			v = node("if", old.bits, cond, v, no[name])
-			if !withinLimit(v) {
-				return fmt.Errorf("conditional update exceeds 256 nodes")
-			}
-		}
-		env[name] = v
-	}
-	return nil
+	return mergeBindings(env, cond, yes, no)
 }
 
 // Model one iteration in statement order. Locals are initialized anew on
 // every iteration and may become accumulators of a nested loop.
 func (t *target) iteration(body []ast.Stmt, env map[string]*expr) error {
-	for _, stmt := range body {
+	for pos, stmt := range body {
+		if !literal(env[running], "true") {
+			return t.remainder(body[pos:], env)
+		}
 		var name, op string
 		var rhs ast.Expr
 		switch a := stmt.(type) {
+		case *ast.BranchStmt, *ast.ReturnStmt:
+			if err := t.jump(stmt, env); err != nil {
+				return err
+			}
+			continue
 		case *ast.ForStmt, *ast.RangeStmt:
 			if err := t.loop(stmt, env); err != nil {
 				return err
@@ -325,6 +344,8 @@ func (t *target) iteration(body []ast.Stmt, env map[string]*expr) error {
 				op = "="
 			case token.ADD_ASSIGN:
 				op = "+"
+			case token.MUL_ASSIGN:
+				op = "*"
 			case token.SUB_ASSIGN:
 				op = "-"
 			default:

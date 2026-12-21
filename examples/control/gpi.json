@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "file": "examples/control/control.go",
+      "package": "control",
+      "signature": "CappedSquares(n, limit uint32) uint32",
+      "expect": "wrap32(sumSquares(min(n, limit) - 1))"
+    },
+    {
+      "file": "examples/control/control.go",
+      "package": "control",
+      "signature": "OddSum(n uint32) uint32",
+      "expect": "wrap32((n / 2) * (n / 2))"
+    },
+    {
+      "file": "examples/control/control.go",
+      "package": "control",
+      "signature": "BeforeKey(xs []uint32, key uint32) uint32",
+      "expect": "wrap32(indexOf(xs, key))"
+    },
+    {
+      "file": "examples/control/control.go",
+      "package": "control",
+      "signature": "Contains(xs []uint32, key uint32) bool",
+      "expect": "contains(xs, key)"
+    },
+    {
+      "file": "examples/control/control.go",
+      "package": "control",
+      "signature": "Visit(rows, columns uint32) uint32",
+      "expect": "choose(rows > 2 && columns > 3, 42, wrap32(rows * columns))"
+    },
+    {
+      "file": "examples/control/control.go",
+      "package": "control",
+      "signature": "WeightedSquares(n uint32) uint32",
+      "expect": "wrap32(2 * sumSquares(n))"
+    },
+    {
+      "file": "examples/control/control.go",
+      "package": "control",
+      "signature": "Power(n, base uint32) uint32",
+      "expect": "wrap32(pow(base, n))"
+    },
+    {
+      "file": "examples/control/control.go",
+      "package": "control",
+      "signature": "Factorial(n uint32) uint32",
+      "expect": "wrap32(factorial(n))"
+    }
+  ]
+}

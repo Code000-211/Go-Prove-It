@@ -34,8 +34,9 @@ func TestFragment(t *testing.T) {
 		{"panic(0); return n", false},
 		{"for { }; return n", false},
 		{"n++; return n", false},
-		{"return n / 2", false},
-		{"return n * n", false},
+		{"return n / 2", true},
+		{"return n / n", false},
+		{"return n * n", true},
 		{"return n; return 0", false},
 		{"if n > 3 { n:=n+1; return n }; return 0", false},
 	} {

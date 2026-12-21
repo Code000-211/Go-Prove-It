@@ -15,7 +15,7 @@ Use Linux with a C compiler, cgo, Go 1.22 or later, and the Lean version in `lea
 sh verify.sh
 ```
 
-The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json), the [induction contracts](examples/induction/gpi.json) and the [nested loop contracts](examples/nested/gpi.json). It replays all three example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
+The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json), the [induction contracts](examples/induction/gpi.json), the [nested loop contracts](examples/nested/gpi.json) and the [loop exit contracts](examples/control/gpi.json). It replays all four example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
 
 | Go expression after `return` | Result |
 | --- | --- |
@@ -59,6 +59,8 @@ The [recurrence tests](internal/ldd/recurrence_test.go) compare generated theore
 
 The [invariant tests](internal/ldd/invariant_test.go) compare the nested interpreter with compiled Go, replay proofs for multiple loop shapes and check rejection of unstable bounds. Deliberate errors include skipping column 17, overflowing an eight-bit counter and indexing an empty slice in a loop with an unused result. A correct constant result with an unsolved inner recurrence exercises the `unproved` path.
 
+The [control flow tests](internal/ldd/control_test.go) compare 252 executions of a nested loop with compiled Go. The cases combine all three jumps, wraparound and empty ranges. Lean also checks that skipped reads need no bounds proof on unreachable paths, and confirms counterexamples for reachable unsafe reads, incorrect exits, a reversed membership test and nonlinear overflow.
+
 ```sh
-go test -count=1 ./internal/ldd -run 'TestRecurrence|TestNested|TestInferred'
+go test -count=1 ./internal/ldd -run 'TestRecurrence|TestNested|TestInferred|TestControl'
 ```

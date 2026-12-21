@@ -81,14 +81,70 @@ Lean first checks the inner base case and successor step against the translated 
 
 The checker works from the inside out. It tries additive updates, sums of indices or slice elements, fixed multipliers, and simple conditional increments. It uses solved counters to infer dependent sums. For some directly returned values it can also try the contract at a shorter prefix. Each candidate is a proof obligation. A missing invariant or a solver timeout can leave a correct function `unproved`. A concrete mismatch must pass a separate Lean check before the CLI reports `counterexample`.
 
-### Supported loops and recursion
+## Loop exits and nonlinear updates
+
+The [control flow examples](examples/control/control.go) have [eight contracts](examples/control/gpi.json) and [ordinary Go tests](examples/control/control_test.go). No example uses a `max` assumption.
+
+```sh
+go run ./cmd/gpi check -spec examples/control/gpi.json -json
+go run ./cmd/gpi lean -spec examples/control/gpi.json > Control.lean
+lean -DwarningAsError=true Control.lean
+go test ./examples/control
+```
+
+| Example | What changes inside the loop | Expected result |
+| --- | --- | --- |
+| `CappedSquares` | Break before adding the square at the limit | `wrap32(sumSquares(min(n, limit) - 1))` |
+| `OddSum` | Skip even indices with `continue` | `wrap32((n / 2) * (n / 2))` |
+| `BeforeKey` | Stop at the first matching slice element | `wrap32(indexOf(xs, key))` |
+| `Contains` | Return from the loop on a match | `contains(xs, key)` |
+| `Visit` | Return 42 from the inner loop at row 2, column 3 | `choose(rows > 2 && columns > 3, 42, wrap32(rows * columns))` |
+| `WeightedSquares` | Increment two counters and multiply their new values | `wrap32(2 * sumSquares(n))` |
+| `Power` | Multiply by a fixed input each time | `wrap32(pow(base, n))` |
+| `Factorial` | Multiply by the one-based index | `wrap32(factorial(n))` |
+
+### Where execution stops
+
+An unlabeled `continue` skips the rest of the current iteration. The counter still advances. An unlabeled `break` finishes the nearest loop. A `return` evaluates its operand at that statement and passes the saved result through every enclosing loop. Updates before a jump take effect. Index checks follow precisely the paths on which a read executes, including reads in the jump condition and the return expression.
+
+The Lean recurrence still takes a prefix length. Once a loop exits, later steps keep its state unchanged. This lets one induction cover both the running and finished cases. The checker tries to infer the first exit index from comparisons, combinations of guards, simple counters and slice equality searches. It must prove the resulting candidate against the actual transition. For example, the following loop counts the elements before a match.
+
+```go
+var count uint32
+for _, v := range xs {
+    if v == key {
+        break
+    }
+    count++
+}
+return count
+```
+
+The contract `wrap32(indexOf(xs, key))` covers an empty slice, no match, duplicates and a first hit at position zero. The exported proof checks that the index is at most the length, a hit points to the key, and every earlier element differs. Moving `count++` before the test changes the result on a hit.
+
+### Contract arithmetic
+
+| Expression | Meaning |
+| --- | --- |
+| `indexOf(xs, key)` | Zero-based first match, or `len(xs)` when absent |
+| `contains(xs, key)` | Whether `indexOf(xs, key) < len(xs)` |
+| `sumSquares(n)`, `sumCubes(n)` | Sums of the squares or cubes of 1 through `n`, both zero at 0 |
+| `pow(base, n)` | Natural exponentiation, with `pow(base, 0) = 1` |
+| `factorial(n)` | Product of 1 through `n`, with `factorial(0) = 1` |
+| `a / d`, `a % d` | Integer quotient and remainder for a positive constant divisor |
+
+In a contract, subtraction saturates at zero. Thus `sumSquares(n - 1)` covers the half-open traversal `0 <= i < n`, including `n = 0`. Use `wrap8`, `wrap16`, `wrap32` or `wrap64` for the intended result width. Each Go operation still wraps at its own word width. A Go expression such as `a * b / 2` can overflow before division even when the final mathematical answer fits.
+
+The synthesizer tries polynomial increments through degree three in the current index, including products of resolved counters. It also recognizes repeated multiplication by a fixed factor or by the next index. Lean checks the finite differences or product recurrence. More complex dependencies can remain `unproved`. A timeout, an unavailable invariant or an inconclusive witness search cannot earn `proved`.
+
+## Supported loops and recursion
 
 * Counted loops start at zero, compare with `<` and increment by one. The limit can be a constant, an unsigned input or `len(xs)`. Range loops can iterate over a slice or a supported nonnegative integer limit.
 * Inner loops can also use an enclosing index `i`, a named unsigned slice element, an element such as `xs[i]` or a minimum such as `min(i, columns)`. The forms `j <= i`, `j < i+1` and `range i+1` include the diagonal. The enclosing index stays strictly below the maximum of its type. An inclusive comparison against an ordinary parameter can overflow the counter and is rejected.
-* Bodies support fresh scalar locals, `if` and `if/else` blocks, and scalar updates using `=`, `+=`, `-=`, `++` or `--`. Each iteration initializes its own locals. Shadowing and assignments to active indices, range values or limits are rejected. The checker also rejects `break`, `continue` and returns inside loops.
-* Go multiplication still requires a constant operand. Contracts can multiply natural expressions such as `rows * columns`. Use a wide result or specify the intended modulus explicitly. General nonlinear updates and arbitrary mutually dependent states can exceed the inference rules.
+* Bodies support fresh scalar locals, `if` and `if/else` blocks, and scalar updates using `=`, `+=`, `-=`, `*=`, `++` or `--`. Each iteration initializes its own locals. Shadowing and assignments to active indices, range values or limits are rejected. Unlabeled `break`, unlabeled `continue` and single-value returns are supported. Labeled jumps, `goto`, `switch`, `defer` and arbitrary while-style loops are outside this model.
+* Go multiplication can use two variable unsigned operands. Division and remainder require a positive constant divisor. A contract uses decimal literals for these divisors. General nonlinear updates and arbitrary mutually dependent states can exceed the inference rules.
 * Scalar recursion begins with `if n == 0 { return base }` and ends with a return expression containing one direct call to `F(n-1, ...)`. The first parameter must be unsigned. Other scalar arguments must be passed through unchanged. The translator checks that the argument decreases and that the step makes only one self-call.
-* The 256-node expression limit applies to the symbolic recurrence, including the base and one step. The proof size does not grow with the number of iterations. Some additional countdown and recursive slice patterns are recognized below.
+* The 256-node expression limit applies to the symbolic recurrence, including the base and one step. Projections of the same loop share its definition. The proof size does not grow with the number of iterations. Some additional countdown and recursive slice patterns are recognized below.
 
 ## Specialized induction proofs
 

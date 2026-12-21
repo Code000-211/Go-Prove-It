@@ -7,6 +7,7 @@ type synthesis struct {
 	summaries [][]*expr
 	depth     int
 	width     int
+	sumBudget *int
 }
 
 // Loops are recorded inside out. Within a simultaneous state, solve simple
@@ -19,16 +20,38 @@ func inferInvariants(folds []*expr) [][]*expr {
 		summaries[f.group] = state
 		deltas := make([]*expr, n)
 		s := synthesis{summaries: summaries, depth: f.depth()}
+		var control *loopControl
+		if f.scope != nil {
+			control = f.scope.control
+		}
+		steps := make([]*expr, n)
 		for i, step := range f.args[n+1:] {
-			s.width = step.bits
-			if s.width <= 0 {
-				continue
+			if control != nil {
+				// First solve the unfrozen transitions. The exit proof
+				// below checks when each state stops evolving.
+				step = step.args[2]
 			}
-			// A proved inner equation will be rewritten at this call site.
-			// Predict the effect of this rewrite to discover the outer invariant.
-			step = s.expand(step)
-			if step != nil {
-				deltas[i] = s.increment(step, i)
+			steps[i] = s.expand(step)
+			s.width = step.bits
+			if s.width > 0 && steps[i] != nil {
+				deltas[i] = s.increment(steps[i], i)
+				if v := s.product(steps[i], f.args[1+i], node("prefix", -1), i); v != nil && withinLimit(v) {
+					state[i] = &expr{op: "wrap", index: s.width, bits: s.width, args: []*expr{v}}
+				}
+			}
+		}
+		if control != nil {
+			for _, i := range []int{control.breakIndex, control.returnIndex} {
+				if i >= 0 && steps[i] != nil {
+					steps[i] = s.counterGuard(steps[i], f, deltas)
+				}
+			}
+			for i, d := range deltas {
+				if d != nil && d.op == "if" && containsOp(d.args[0], "prev") {
+					if cond := s.counterGuard(d.args[0], f, deltas); cond != nil {
+						deltas[i] = node("if", -1, cond, d.args[1], d.args[2])
+					}
+				}
 			}
 		}
 		for {
@@ -56,6 +79,9 @@ func inferInvariants(folds []*expr) [][]*expr {
 			if !changed {
 				break
 			}
+		}
+		if control != nil && !s.scan(f, control, steps, state) {
+			s.exits(f, control, steps, state)
 		}
 	}
 	return summaries
@@ -94,12 +120,22 @@ func transform(e *expr, replace func(*expr) *expr) *expr {
 		return e
 	}
 	x := *e
-	x.args = make([]*expr, len(e.args))
+	changed := false
 	for i, a := range e.args {
-		x.args[i] = transform(a, replace)
-		if x.args[i] == nil {
+		v := transform(a, replace)
+		if v == nil {
 			return nil
 		}
+		if v != a {
+			if !changed {
+				x.args = append([]*expr(nil), e.args...)
+				changed = true
+			}
+			x.args[i] = v
+		}
+	}
+	if !changed {
+		return e
 	}
 	if !withinLimit(&x) {
 		return nil
@@ -196,6 +232,16 @@ func (s synthesis) increment(e *expr, i int) *expr {
 // modulo the accumulator width. Inner reductions of that width may be
 // dropped in sums and products, never in tests or addresses.
 func (s synthesis) sum(e, k *expr) *expr {
+	// Splitting an interval can revisit a subexpression at two limits.
+	// Bound candidate construction independently of the loop trip count.
+	if s.sumBudget == nil {
+		budget := 2048
+		s.sumBudget = &budget
+	}
+	if *s.sumBudget <= 0 {
+		return nil
+	}
+	*s.sumBudget--
 	index := func(x *expr) bool { return x.op == "iter" && x.depth() == s.depth }
 	if e.op == "wrap" && e.index == s.width {
 		return s.sum(e.args[0], k)
@@ -236,7 +282,7 @@ func (s synthesis) sum(e, k *expr) *expr {
 					return times(a, total)
 				}
 			}
-			return nil
+			return s.productSum(e, k)
 		}
 		if index(a) && literal(b, "1") || index(b) && literal(a, "1") {
 			return node("triangle", -1, k)
@@ -247,6 +293,9 @@ func (s synthesis) sum(e, k *expr) *expr {
 		}
 	case "if":
 		cond, yes, no := e.args[0], e.args[1], e.args[2]
+		if cond.op == "!" {
+			return s.sum(node("if", -1, cond.args[0], no, yes), k)
+		}
 		if !s.varies(cond) {
 			a, b := s.sum(yes, k), s.sum(no, k)
 			if a != nil && b != nil {
@@ -261,11 +310,8 @@ func (s synthesis) sum(e, k *expr) *expr {
 			if !s.varies(a) {
 				return s.sum(node("if", -1, a, node("if", -1, b, yes, no), no), k)
 			}
-		} else if cond.op == "<" && index(cond.args[0]) && !s.varies(cond.args[1]) && !s.varies(no) {
-			limit := node("min", -1, k, cond.args[1])
-			if a := s.sum(yes, limit); a != nil {
-				return plus(a, times(node("-", -1, k, limit), no))
-			}
+		} else if total := s.guardedSum(cond, yes, no, k); total != nil {
+			return total
 		} else if s.depth > 0 && literal(no, "0") {
 			// A guard can be implied by element widths. Try the full
 			// increment and let Lean check the guard in the actual step.

@@ -39,8 +39,21 @@ func (r leanModel) term(e *expr) string {
 			return "(" + x + " = 1)"
 		}
 		return x
+	case "find":
+		key := e.args[1]
+		return fmt.Sprintf("(%s_find _xs%d %s %s)", r.prefix, e.index, encodeState(r.term(key), key.bits), r.term(e.args[0]))
 	case "sum":
 		return fmt.Sprintf("(%s_sum _xs%d %s)", r.prefix, e.index, r.term(e.args[0]))
+	case "sumSquares":
+		x := r.term(e.args[0])
+		return fmt.Sprintf("(%[1]s * (%[1]s + 1) * (2 * %[1]s + 1) / 6)", x)
+	case "sumCubes":
+		x := r.term(node("triangle", -1, e.args[0]))
+		return "(" + x + " * " + x + ")"
+	case "factorial":
+		return "(" + r.prefix + "_factorial " + r.term(e.args[0]) + ")"
+	case "pow":
+		return "(" + r.term(e.args[0]) + " ^ " + r.term(e.args[1]) + ")"
 	case "triangle":
 		x := r.term(e.args[0])
 		return "(" + x + " * (" + x + " + 1) / 2)"

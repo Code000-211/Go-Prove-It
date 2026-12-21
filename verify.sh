@@ -27,6 +27,13 @@ go run ./cmd/gpi check -spec "$nested" -sha256 "$digest"
 go run ./cmd/gpi lean -spec "$nested" -sha256 "$digest" > .build/Nested.lean
 lean -DwarningAsError=true .build/Nested.lean
 
+echo 'Checking loop exits and nonlinear invariants'
+control=examples/control/gpi.json
+digest=40c307575def40367d47334ee952dc85975f09d1e7d861c8e942326a79c8f761
+go run ./cmd/gpi check -spec "$control" -sha256 "$digest"
+go run ./cmd/gpi lean -spec "$control" -sha256 "$digest" > .build/Control.lean
+lean -DwarningAsError=true .build/Control.lean
+
 echo 'Checking the original Go file and the Lean implementation'
 go generate ./...
 go test -count=1 ./...

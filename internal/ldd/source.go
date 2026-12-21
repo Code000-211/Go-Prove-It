@@ -284,7 +284,7 @@ func (t *target) lower() error {
 			return !t.indexed
 		})
 		ast.Inspect(expect, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok && ident(call.Fun) == "sum" {
+			if call, ok := n.(*ast.CallExpr); ok && (ident(call.Fun) == "sum" || ident(call.Fun) == "contains" || ident(call.Fun) == "indexOf") {
 				t.indexed = true
 			}
 			return !t.indexed

@@ -31,17 +31,20 @@ Run `gpi check` or `gpi check -json` for an agent. The checker models Go arithme
 
 The CLI reads the Go implementation and generates Lean proof obligations. It supports unsigned integers, Booleans, local bindings, conditional returns, selected loops and recursion, read-only slices and maps, flat structs and independent goroutines that each send one result. It requires no application dependencies or cgo.
 
-Try the [advanced examples](examples/advanced/advanced.go), [induction examples](examples/induction/induction.go) and [nested loops](examples/nested/nested.go) from the repository root.
+Try the [advanced examples](examples/advanced/advanced.go), [induction examples](examples/induction/induction.go), [nested loops](examples/nested/nested.go) and [loop exits](examples/control/control.go) from the repository root.
 
 ```sh
 go run ./cmd/gpi check -spec examples/advanced/gpi.json
 go run ./cmd/gpi check -spec examples/induction/gpi.json
 go run ./cmd/gpi check -spec examples/nested/gpi.json
+go run ./cmd/gpi check -spec examples/control/gpi.json
 ```
 
 Lean checks supported loops and recursive calls by induction, with no iteration cap. The checker reads the actual Go body and generates a base case and a step. For example, `Wide` and `WideRec` prove `2*n` for every `uint32` input using a `uint64` result. An optional `max` restricts the contract's input domain.
 
 For [nested loops](ADVANCED.md#automatic-invariants-for-nested-loops), the checker infers what each inner loop adds and proves that result before using it in the outer induction. In `RunningTotal`, a counter increases at every cell and its new value feeds a second accumulator. Lean proves `wrap32(triangle(rows * columns))` for all pairs of `uint32` dimensions.
+
+The [loop exit examples](ADVANCED.md#loop-exits-and-nonlinear-updates) cover `break`, `continue` and early `return`, including a return from a nested loop. A first-match search can use `contains(xs, key)` or `indexOf(xs, key)`. For nonlinear updates, the checker handles products of counters, sums of squares and cubes, powers and factorials.
 
 Both slice sums are proved for arbitrary lengths. The goroutine example checks the returned value assuming worker progress. See [supported patterns and proof limits](ADVANCED.md) before choosing a contract. The translator and compilers are trusted. A successful check covers only the listed contracts.
 

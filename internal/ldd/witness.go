@@ -131,8 +131,13 @@ hintsLoop:
 	var literals []uint64
 	counts := make([]bool, len(widths))
 	usesFold := false
+	seenExpr := map[*expr]bool{}
 	var collect func(*expr)
 	collect = func(e *expr) {
+		if seenExpr[e] {
+			return
+		}
+		seenExpr[e] = true
 		if e.op == "fold" {
 			usesFold = true
 			if count := e.args[0]; count.op == "var" {
@@ -325,12 +330,50 @@ func (d *diagnostic) eval(e *expr) *big.Int {
 		return nil
 	}
 	switch e.op {
-	case "triangle":
+	case "factorial":
+		if !a.IsUint64() || a.Uint64() > 1024 {
+			return nil
+		}
+		return new(big.Int).MulRange(1, a.Int64())
+	case "sumSquares":
+		if a.BitLen() > 4096 {
+			return nil
+		}
+		n := new(big.Int).Add(a, big.NewInt(1))
+		m := new(big.Int).Add(new(big.Int).Lsh(a, 1), big.NewInt(1))
+		return n.Mul(n, a).Mul(n, m).Quo(n, big.NewInt(6))
+	case "triangle", "sumCubes":
 		if a.BitLen() > 4096 {
 			return nil
 		} // Bound growth under repeated squaring.
 		n := new(big.Int).Add(a, big.NewInt(1))
-		return n.Mul(n, a).Rsh(n, 1)
+		n.Mul(n, a).Rsh(n, 1)
+		if e.op == "sumCubes" {
+			n.Mul(n, n)
+		}
+		return n
+	case "find":
+		key := d.eval(e.args[1])
+		if key == nil {
+			return nil
+		}
+		for i, sample := range e.args[2:] {
+			if a.IsUint64() && uint64(i) >= a.Uint64() {
+				return a
+			}
+			v := d.eval(sample)
+			if v == nil {
+				return nil
+			}
+			if v.Cmp(key) == 0 {
+				return big.NewInt(int64(i))
+			}
+		}
+		// Unsampled cells in concrete witnesses are all zero.
+		if key.Sign() == 0 && a.Cmp(big.NewInt(int64(len(e.args)-2))) > 0 {
+			return big.NewInt(int64(len(e.args) - 2))
+		}
+		return a
 	case "read", "sum":
 		// Only the attached samples can be nonzero. Even for a huge length
 		// or index, never allocate or iterate over the full slice.
@@ -402,6 +445,16 @@ func (d *diagnostic) eval(e *expr) *big.Int {
 		n.Add(a, b)
 	case "-":
 		n.Sub(a, b)
+	case "pow":
+		// Avoid expanding an unbounded natural during witness search.
+		if !b.IsUint64() || b.Uint64() > 16384 || a.BitLen() > 16384 || b.Uint64()*uint64(a.BitLen()) > 65536 {
+			return nil
+		}
+		n.Exp(a, b, nil)
+	case "/":
+		n.Quo(a, b)
+	case "%":
+		n.Mod(a, b)
 	case "*":
 		n.Mul(a, b)
 	default:

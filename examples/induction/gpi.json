@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "file": "examples/induction/induction.go",
+      "package": "induction",
+      "signature": "AddThree(n, seed uint32) uint32",
+      "expect": "wrap32(seed + 3*n)"
+    },
+    {
+      "file": "examples/induction/induction.go",
+      "package": "induction",
+      "signature": "AddThreeRec(n, seed uint32) uint32",
+      "expect": "wrap32(seed + 3*n)"
+    },
+    {
+      "file": "examples/induction/induction.go",
+      "package": "induction",
+      "signature": "Wide(n uint32) uint64",
+      "expect": "2*n"
+    },
+    {
+      "file": "examples/induction/induction.go",
+      "package": "induction",
+      "signature": "WideRec(n uint32) uint64",
+      "expect": "2*n"
+    },
+    {
+      "file": "examples/induction/induction.go",
+      "package": "induction",
+      "signature": "Fixed() uint32",
+      "expect": "3000"
+    },
+    {
+      "file": "examples/induction/induction.go",
+      "package": "induction",
+      "signature": "BoundedRec(n uint8) uint8",
+      "expect": "2*n",
+      "max": {"n": 120}
+    }
+  ]
+}

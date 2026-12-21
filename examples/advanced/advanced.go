@@ -1,4 +1,4 @@
-// Package advanced demonstrates induction, bounded proofs and read-only inputs.
+// Package advanced demonstrates induction, domain restrictions and read-only inputs.
 // From the repository root, run go run ./cmd/gpi check -spec examples/advanced/gpi.json.
 package advanced
 
@@ -28,7 +28,7 @@ func Double(n uint32) uint32 {
 	return result
 }
 
-// DoubleRec uses the same bound to illustrate recursive unfolding.
+// DoubleRec uses the same input domain and a recursive induction step.
 func DoubleRec(n uint32) uint32 {
 	if n == 0 {
 		return 0

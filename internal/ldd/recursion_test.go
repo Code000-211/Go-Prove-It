@@ -27,34 +27,65 @@ func recursionCase(t *testing.T, src, expect string, limits map[string]uint64) (
 	return prepare(c)
 }
 
-func TestBoundedRecursion(t *testing.T) {
+func TestScalarRecurrence(t *testing.T) {
 	const source = "(n, seed uint8) uint8 { if n == 0 { return n+seed }; return F(n-1, seed) + n }"
-	for _, bound := range []uint64{0, 1, maxSteps} {
-		x, err := recursionCase(t, source, "seed", map[string]uint64{"n": bound})
+	for _, limits := range []map[string]uint64{nil, {"n": 0}, {"n": 1}, {"n": 16}, {"n": 255}, {"seed": 4}} {
+		x, err := recursionCase(t, source, "seed", limits)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if x.recursive != nil || len(x.assumptions) != 1 || x.induction != "" {
-			t.Fatal("recursion was not scoped to the bounded implementation")
+		if x.recursive != nil || len(x.assumptions) != len(limits) || x.induction != "" {
+			t.Fatal("the step binding must be local and the domain must follow the contract")
 		}
-		for n := uint64(0); n <= bound; n++ {
-			for seed := uint64(0); seed < 256; seed++ {
+		if len(x.folds) != 1 || x.folds[0] != x.impl || x.impl.op != "fold" || x.impl.index != 0 || x.impl.bits != 8 || len(x.impl.args) != 3 {
+			t.Fatalf("expected one scalar fold with limits %v", limits)
+		}
+		count, base, step := x.impl.args[0], x.impl.args[1], x.impl.args[2]
+		if count.op != "var" || count.index != 0 || base.op != "+" || base.args[0].value != "0" || base.args[1].index != 1 {
+			t.Fatal("expected a fold over n with n set to zero in the base")
+		}
+		if step.op != "+" || step.args[0].op != "prev" || step.args[0].bits != 8 {
+			t.Fatal("expected the previous result at the recursive call")
+		}
+		succ := step.args[1]
+		if succ.op != "+" || succ.bits != 8 || succ.args[0].op != "iter" || succ.args[1].value != "1" {
+			t.Fatal("expected n to be the successor of the fold index")
+		}
+		for _, n := range []uint64{0, 1, 2, 16, 17, 128, 255} {
+			if max, ok := limits["n"]; ok && n > max {
+				continue
+			}
+			for _, seed := range []uint64{0, 1, 4, 50, 254, 255} {
+				if max, ok := limits["seed"]; ok && seed > max {
+					continue
+				}
 				args := []*big.Int{big.NewInt(int64(n)), big.NewInt(int64(seed))}
 				want := uint8(seed + n*(n+1)/2)
-				if got := evaluate(x.impl, args).Uint64(); got != uint64(want) {
-					t.Fatalf("n=%d seed=%d got=%d want=%d", n, seed, got, want)
+				if got := evaluate(x.impl, args); got == nil || got.Uint64() != uint64(want) {
+					t.Fatalf("n=%d seed=%d got=%v want=%d", n, seed, got, want)
 				}
 			}
 		}
 	}
-	flip, err := recursionCase(t, "(n uint16, b bool) bool { if n == 0 { return b }; return !F(n-1, b) }", "b", map[string]uint64{"n": 3})
+}
+
+func TestRecurrenceLargeDomain(t *testing.T) {
+	flip, err := recursionCase(t, "(n uint64, b bool) bool { if n == 0 { return b }; return !F(n-1, b) }", "b", map[string]uint64{"n": ^uint64(0)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := int64(0); i <= 3; i++ {
-		if got := evaluate(flip.impl, []*big.Int{big.NewInt(i), big.NewInt(1)}); got.Int64() != 1-i%2 {
+	if flip.impl.op != "fold" || flip.impl.bits != 0 || flip.impl.args[0].bits != 64 || flip.impl.args[2].args[0].bits != 0 {
+		t.Fatal("the result width must be independent of the iteration width")
+	}
+	for _, i := range []int64{0, 1, 2, 3, 17, 100, 255} {
+		if got := evaluate(flip.impl, []*big.Int{big.NewInt(i), big.NewInt(1)}); got == nil || got.Int64() != 1-i%2 {
 			t.Fatalf("wrong recursive Boolean result for %d", i)
 		}
+	}
+	// This body used to exceed the expanded expression limit after five steps.
+	long := "(n, x uint8) uint8 { if n == 0 { return x }; return " + strings.Repeat("x + ", 60) + "F(n-1, x) }"
+	if x, err := recursionCase(t, long, "x", nil); err != nil || x.impl.op != "fold" {
+		t.Fatalf("step should be lowered only once: %v", err)
 	}
 }
 
@@ -67,9 +98,8 @@ func TestRejectBadRecursion(t *testing.T) {
 		src string
 		max map[string]uint64
 	}{
-		{valid, nil},
-		{valid, map[string]uint64{"x": 4}},
-		{valid, map[string]uint64{"n": maxSteps + 1}},
+		{valid, map[string]uint64{"n": 256}},
+		{signature + guard + "F(n, x) }", nil},
 		{signature + guard + "F(n, x) }", zeroBound},
 		{signature + guard + "F(n-2, x) }", zeroBound},
 		{signature + guard + "F(n-1, x+1) }", zeroBound},
@@ -78,7 +108,8 @@ func TestRejectBadRecursion(t *testing.T) {
 		{signature + "{ if n == 0 { return F(n-1, x) }; return x }", zeroBound},
 		{signature + "{ if x == 0 { return x }; return F(n-1, x) }", zeroBound},
 		{signature + "{ if n:=x; n == 0 { return x }; return F(n-1, x) }", zeroBound},
-		{signature + guard + strings.Repeat("x + ", 60) + "F(n-1, x) }", map[string]uint64{"n": 5}},
+		{signature + guard + strings.Repeat("x + ", 129) + "F(n-1, x) }", zeroBound},
+		{signature + "{ if n == 0 { return " + strings.Repeat("x + ", 129) + "x }; return F(n-1, x) }", nil},
 	} {
 		if _, err := recursionCase(t, spec.src, "x", spec.max); err == nil {
 			t.Errorf("accepted %s with max %v", spec.src, spec.max)

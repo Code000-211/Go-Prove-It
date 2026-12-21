@@ -6,13 +6,15 @@ import (
 	"go/build"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 )
 
 type sequence struct {
-	length *expr
-	elem   int
-	reads  []sliceRead
+	length  *expr
+	elem    int
+	reads   []sliceRead
+	samples []*expr
 }
 type sliceRead struct{ index, value *expr }
 
@@ -125,6 +127,13 @@ func indexLiteral(x ast.Expr) (*expr, error) {
 // expressions may address the same element. Constrain those observations.
 func (t *target) observe(name string, idx *expr, spec bool) (*expr, error) {
 	s := t.sequences[name]
+	if t.indexed {
+		w := s.elem
+		if spec && w != 0 {
+			w = -1
+		}
+		return &expr{op: "read", bits: w, index: s.length.index, args: []*expr{idx}}, nil
+	}
 	if !withinLimit(idx) {
 		return nil, fmt.Errorf("index expression too large")
 	}
@@ -161,18 +170,52 @@ func (t *target) observe(name string, idx *expr, spec bool) (*expr, error) {
 
 func (t *target) sliceSum(name string) (*expr, error) {
 	s := t.sequences[name]
-	n, ok := t.contract.Max[name]
-	if s == nil || s.elem == 0 || !ok || n > maxSteps {
-		return nil, fmt.Errorf("sum needs a numeric slice with a maximum length up to %d or an induction pattern", maxSteps)
+	if s == nil || s.elem == 0 || !t.indexed {
+		return nil, fmt.Errorf("sum needs a numeric slice input")
 	}
-	acc := zero(-1)
-	for i := uint64(0); i < n; i++ {
-		k := num(i, indexBits)
-		value, err := t.observe(name, k, true)
-		if err != nil {
-			return nil, err
+	return &expr{op: "sum", bits: -1, index: s.length.index, args: []*expr{s.length}}, nil
+}
+
+// On proof failure only, try concrete sequences. The kernel receives exactly
+// these values and a zero tail. No sampling participates in the induction.
+func (t *target) sampleSlices() {
+	if !t.indexed {
+		return
+	}
+	samples := map[int][]*expr{}
+	for _, s := range t.orderedSequences() {
+		for j := 0; j < 3; j++ {
+			s.samples = append(s.samples, &expr{op: "var", index: len(t.names), bits: s.elem})
+			label := t.names[s.length.index]
+			t.addInput(fmt.Sprintf("%s[%d]", label[4:len(label)-1], j), s.elem)
 		}
-		acc = node("+", -1, acc, node("if", -1, node("<", 0, k, s.length), value, zero(-1)))
+		samples[s.length.index] = s.samples
 	}
-	return acc, nil
+	var visit func(*expr)
+	visit = func(e *expr) {
+		if (e.op == "read" || e.op == "sum") && len(e.args) == 1 {
+			e.args = append(e.args, samples[e.index]...)
+		}
+		for _, a := range e.args {
+			visit(a)
+		}
+	}
+	visit(t.spec)
+	visit(t.impl)
+	for _, set := range [][]*expr{t.safety, t.specSafety, t.assumptions} {
+		for _, c := range set {
+			visit(c)
+		}
+	}
+}
+
+func (t *target) orderedSequences() []*sequence {
+	var out []*sequence
+	if t.indexed {
+		for _, s := range t.sequences {
+			out = append(out, s)
+		}
+		slices.SortFunc(out, func(a, b *sequence) int { return a.length.index - b.length.index })
+	}
+	return out
 }

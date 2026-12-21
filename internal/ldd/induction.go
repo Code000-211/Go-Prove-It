@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// Induction is deliberately opt-in by exact shape. Match the entire body of
-// the isolated, typed function before any rewriting or bounded unrolling.
+// These specialized proofs match the entire body of
+// the isolated, typed function before generic recurrence lowering.
 func (t *target) inductionProof() (string, bool) {
 	fn, ok := t.info.Defs[t.fn.Name].(*types.Func)
 	if !ok || t.info.Uses == nil || strings.Contains(t.contract.Expect, "//") || strings.Contains(t.contract.Expect, "/*") {
@@ -60,7 +60,19 @@ func (t *target) inductionProof() (string, bool) {
 	default:
 		return "", false
 	}
-	// Only the checked word width and fixed proof templates enter Lean.
+	// These exact shapes prove a stronger statement than a restricted
+	// contract needs. Keep any reviewed bound visible in the theorem.
+	if limit, ok := t.contract.Max[arg.Name()]; ok {
+		name, binder := "n", "(n : Nat)"
+		if m.slice {
+			name, binder = "xs.length", "(xs : List Nat)"
+		}
+		before, goal, _ := strings.Cut(proof, "theorem gpiINDEX ")
+		goal = strings.Replace(goal, binder, fmt.Sprintf("%s (_limit : %s ≤ %d)", binder, name, limit), 1)
+		goal = strings.Replace(goal, ":= by\n", ":= by\n  clear _limit\n", 1)
+		proof = before + "theorem gpiINDEX " + goal
+	}
+	// Only numeric bounds, the word width and fixed templates enter Lean.
 	return strings.ReplaceAll(proof, "MOD", fmt.Sprintf("(2 ^ %d)", bits)) + "#print axioms gpiINDEX\n", true
 }
 

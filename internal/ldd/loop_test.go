@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -33,20 +34,25 @@ func exampleContract(t *testing.T, src, expect string, limits map[string]uint64)
 
 func TestLoops(t *testing.T) {
 	for _, tc := range []struct {
-		loop  string
-		limit int
+		loop   string
+		limits map[string]uint64
 	}{
-		{"for i:=uint8(0); i<n; i++ {s+=i; s++}", maxSteps},
-		{"for i:=range n {s=s+i; s++}", maxSteps},
-		{"for i:=uint8(0); i<n; i++ {if i!=0{s+=i}; s++}", 12},
+		{"for i:=uint8(0); i<n; i++ {s+=i; s++}", nil},
+		{"for i:=range n {s=s+i; s++}", map[string]uint64{"n": 17}},
+		{"for i:=uint8(0); i<n; i++ {if i!=0{s+=i}; s++}", nil},
 	} {
-		loop := tc.loop
-		c := exampleContract(t, "(n, seed uint8) uint8 {s:=seed; "+loop+"; return s}", "seed", map[string]uint64{"n": uint64(tc.limit)})
+		c := exampleContract(t, "(n, seed uint8) uint8 {s:=seed; "+tc.loop+"; return s}", "seed", tc.limits)
 		x, err := prepare(c)
 		if err != nil {
-			t.Fatalf("%s: %v", loop, err)
+			t.Fatalf("%s: %v", tc.loop, err)
 		}
-		for n := 0; n <= tc.limit; n++ {
+		if len(x.folds) != 1 || x.impl.op != "fold" || x.impl.args[0].op != "var" {
+			t.Fatalf("%s was not lowered to one symbolic fold", tc.loop)
+		}
+		for _, n := range []int{0, 1, 2, 8, 16, 17, 128, 255} {
+			if limit, ok := tc.limits["n"]; ok && uint64(n) > limit {
+				continue
+			}
 			for _, seed := range []int{0, 1, 128, 255} {
 				want := uint8(seed)
 				for i := 0; i < n; i++ {
@@ -54,11 +60,73 @@ func TestLoops(t *testing.T) {
 					want++
 				}
 				got := evaluate(x.impl, []*big.Int{big.NewInt(int64(n)), big.NewInt(int64(seed))})
-				if got.Uint64() != uint64(want) {
-					t.Fatalf("%s at %d, %d: got %d want %d", loop, n, seed, got, want)
+				if got == nil || got.Uint64() != uint64(want) {
+					t.Fatalf("%s at %d, %d: got %v want %d", tc.loop, n, seed, got, want)
 				}
 			}
 		}
+	}
+	for _, tc := range []struct{ loop, bound string }{
+		{"for i:=0;i<17;i++ {s++}", "17"},
+		{"for range 1000 {s+=3}", "1000"},
+		{"for range uint64(18446744073709551615) {s=s+s}", "18446744073709551615"},
+	} {
+		x, err := prepare(exampleContract(t, "(s uint32) uint32 {"+tc.loop+"; return s}", "s", nil))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.loop, err)
+		}
+		if x.impl.op != "fold" || x.impl.args[0].value != tc.bound {
+			t.Fatalf("lost constant bound %s", tc.bound)
+		}
+	}
+}
+
+func TestLoopState(t *testing.T) {
+	x, err := prepare(exampleContract(t, `(n, a, b uint8, enabled bool) uint8 {
+		for range n { b += a; if enabled {a++}; b += a }
+		return b
+	}`, "b", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The mutable fields are sorted a,b even though b is assigned first.
+	// Neither the loop limit nor the read-only flag belongs in the state.
+	if len(x.folds) != 1 || len(x.impl.args) != 5 || x.impl.index != 1 ||
+		x.impl.group != x.folds[0].group || x.impl.args[1].index != 1 || x.impl.args[2].index != 2 {
+		t.Fatal("expected projections from one two-field state")
+	}
+	for _, enabled := range []int64{0, 1} {
+		a, b := uint8(250), uint8(3)
+		for range 23 {
+			b += a
+			if enabled == 1 {
+				a++
+			}
+			b += a
+		}
+		got := evaluate(x.impl, []*big.Int{big.NewInt(23), big.NewInt(250), big.NewInt(3), big.NewInt(enabled)})
+		if got == nil || got.Uint64() != uint64(b) {
+			t.Fatalf("sequential updates with enabled=%d: got %v want %d", enabled, got, b)
+		}
+	}
+}
+
+func TestLoopSafetyWithoutWrites(t *testing.T) {
+	x, err := prepare(exampleContract(t, `(n uint8, xs []bool) uint8 {
+		for i:=range n { if xs[i] {} }
+		var a uint8
+		var b uint8
+		for range n { a++; b+=a }
+		return b
+	}`, "0", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(x.folds) != 2 || len(x.safety) != 1 || x.safety[0].op != "allSteps" || x.safety[0].args[0] != x.folds[0] {
+		t.Fatal("an unused loop result must not discard index safety checks")
+	}
+	if x.folds[0].group != 0 || x.folds[1].group != 1 || x.impl.group != 1 || x.impl.index != 1 {
+		t.Fatal("each loop needs a distinct group shared by all its projections")
 	}
 }
 
@@ -67,19 +135,17 @@ func TestLoopBoundIsStable(t *testing.T) {
 		body   string
 		limits map[string]uint64
 	}{
-		{"for i:=uint8(0);i<n;i++ {s++}", nil},
-		{"for i:=uint8(0);i<n;i++ {s++}", map[string]uint64{"n": 17}},
 		{"for i:=uint8(0);i<n;i++ {n++}", map[string]uint64{"n": 4}},
 		{"for i:=uint8(0);i<n;i++ {i--}", map[string]uint64{"n": 4}},
 		{"limit:=uint8(1); for i:=uint8(0);i<limit;i++ {limit++;s++}", nil},
-		{"for i:=0;i<17;i++ {s++}", nil},
+		{"for range n {for range n {s++}}", nil},
 		{"for i:=0;i<3;i-- {s++}", nil},
 		{"for i:=0;i<=3;i++ {s++}", nil},
 		{"for i:=0;i<3;i++ {if i==0{break};s++}", nil},
 		{"for range n {panic(1)}", map[string]uint64{"n": 0}},
 		{"for range n {s++}", map[string]uint64{"n": 256}},
 		{"for range n {s++}", map[string]uint64{"unknown": 4}},
-		{"for range n {s=s+s}", map[string]uint64{"n": 16}}, // exceeds the expanded expression limit
+		{"for range n {" + strings.Repeat("s=s+s;", 9) + "}", nil}, // one step exceeds the expression limit
 	} {
 		if _, err := prepare(exampleContract(t, "(n uint8) uint8 {var s uint8;"+tc.body+"; return s}", "0", tc.limits)); err == nil {
 			t.Errorf("accepted %s with %v", tc.body, tc.limits)

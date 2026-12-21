@@ -31,13 +31,16 @@ Run `gpi check` or `gpi check -json` for an agent. The checker models Go arithme
 
 The CLI reads the Go implementation and generates Lean proof obligations. It supports unsigned integers, Booleans, local bindings, conditional returns, selected loops and recursion, read-only slices and maps, flat structs and independent goroutines that each send one result. It requires no application dependencies or cgo.
 
-Try the [eight advanced examples](examples/advanced/advanced.go) from the repository root.
+Try the [advanced examples](examples/advanced/advanced.go) and [induction examples](examples/induction/induction.go) from the repository root.
 
 ```sh
 go run ./cmd/gpi check -spec examples/advanced/gpi.json
+go run ./cmd/gpi check -spec examples/induction/gpi.json
 ```
 
-Lean proves both slice sums by induction for arbitrary lengths. The two doubling examples use an explicit bound of four steps. The goroutine example checks the returned value assuming worker progress. See [supported patterns and proof limits](ADVANCED.md) before choosing a contract. The translator and compilers are trusted. A successful check covers only the listed contracts.
+Lean checks supported loops and recursive calls by induction, with no iteration cap. The checker reads the actual Go body and generates a base case and a step. For example, `Wide` and `WideRec` prove `2*n` for every `uint32` input using a `uint64` result. An optional `max` restricts the contract's input domain.
+
+Both slice sums are proved for arbitrary lengths. The goroutine example checks the returned value assuming worker progress. See [supported patterns and proof limits](ADVANCED.md) before choosing a contract. The translator and compilers are trusted. A successful check covers only the listed contracts.
 
 **[Lean-driven development guide](LDD.md)** · [Agent instructions](AGENTS.md) · [Example contracts](gpi.json) · [GitHub Action](action.yml)
 

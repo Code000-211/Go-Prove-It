@@ -48,6 +48,8 @@ type target struct {
 	path               *expr
 	safety, specSafety []*expr
 	induction          string
+	folds              []*expr
+	indexed            bool
 	recursive          *expr
 	forked             bool
 }
@@ -266,11 +268,26 @@ func (t *target) lower() error {
 	if err != nil {
 		return fmt.Errorf("invalid expect: %w", err)
 	}
-	if len(t.contract.Max) == 0 {
-		if proof, ok := t.inductionProof(); ok {
-			t.induction = proof
-			return nil
-		}
+	if proof, ok := t.inductionProof(); ok {
+		t.induction = proof
+		return nil
+	}
+	// An induction index can visit arbitrarily many positions. Model
+	// slice contents by a function on indices in those proofs.
+	if len(t.sequences) > 0 {
+		ast.Inspect(t.fn.Body, func(n ast.Node) bool {
+			switch n.(type) {
+			case *ast.ForStmt, *ast.RangeStmt:
+				t.indexed = true
+			}
+			return !t.indexed
+		})
+		ast.Inspect(expect, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok && ident(call.Fun) == "sum" {
+				t.indexed = true
+			}
+			return !t.indexed
+		})
 	}
 	if err := t.lowerForks(); err != nil {
 		return err
@@ -295,6 +312,11 @@ func (t *target) lower() error {
 			if !withinLimit(cond) {
 				return fmt.Errorf("condition exceeds 256 expanded nodes")
 			}
+		}
+	}
+	for _, fold := range t.folds {
+		if !withinLimit(fold) {
+			return fmt.Errorf("recurrence exceeds 256 expanded nodes")
 		}
 	}
 	if !withinLimit(t.impl) || !withinLimit(t.spec) {

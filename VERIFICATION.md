@@ -15,7 +15,7 @@ Use Linux with a C compiler, cgo, Go 1.22 or later, and the Lean version in `lea
 sh verify.sh
 ```
 
-The script checks [gpi.json](gpi.json) and the [advanced contracts](examples/advanced/gpi.json), replays the generated advanced theorems, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
+The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json) and the [induction contracts](examples/induction/gpi.json), replays both example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
 
 | Go expression after `return` | Result |
 | --- | --- |
@@ -45,10 +45,18 @@ For routine checks run `go generate ./... && go test ./...`. The generation step
 
 ## Implementation checks in the reusable CLI
 
-The [CLI](LDD.md) uses a separate Go parser and type checker. Its trusted translator matches the selected implementation to a typed expression, an unrolled recurrence or an induction pattern. Lean checks the resulting value equation and the required indexing conditions. The [supported patterns](ADVANCED.md) describe the precise restrictions, including the progress assumption for independent goroutines.
+The [CLI](LDD.md) uses a separate Go parser and type checker. Its trusted translator matches the selected implementation to a typed expression, a symbolic recurrence or a specialized induction pattern. Lean checks the resulting value equation and the required indexing conditions. The [supported patterns](ADVANCED.md) describe the precise restrictions, including the progress assumption for independent goroutines.
 
 For a concrete regression, `FirstOrZero` in [advanced.go](examples/advanced/advanced.go) satisfies `choose(len(xs) > 0, xs[0], 0)`. Removing the empty-slice guard produces a kernel-confirmed indexing panic at length zero. The [safety tests](internal/ldd/constraints_test.go) check this panic and also verify that a counterexample outside a declared maximum is rejected. Run the tests without modifying the example files.
 
 ```sh
 go test -count=1 ./internal/ldd -run 'TestLeanConstraints|TestWitnessRespectsAssumptions|TestAdvancedContracts'
+```
+
+## Induction regression checks
+
+The [recurrence tests](internal/ldd/recurrence_test.go) compare generated theorem text for bounds of 17 and 1,000,000. Only the domain hypothesis changes in the counting example. The suite also checks a fixed loop at the maximum `uint64` count, an incorrect update after step 17 and an overflow in both recursive and iterative doubling. Each reported counterexample requires a separate Lean theorem.
+
+```sh
+go test -count=1 ./internal/ldd -run TestRecurrence
 ```

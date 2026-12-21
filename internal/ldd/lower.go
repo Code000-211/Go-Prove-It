@@ -139,7 +139,7 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 			if err != nil {
 				return nil, err
 			}
-			if (x.op == "var" || x.op == "lit") && x.bits > 0 && x.bits <= indexBits {
+			if (x.op == "var" || x.op == "lit" || x.op == "iter" || x.op == "prev" || x.op == "read") && x.bits > 0 && x.bits <= indexBits {
 				copy := *x
 				copy.bits = indexBits
 				return &copy, nil
@@ -151,6 +151,16 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 				if len(v.Args) == 2 {
 					_, present, err := t.mapRead(&ast.IndexExpr{X: v.Args[0], Index: v.Args[1]}, vars, nil)
 					return present, err
+				}
+			case "triangle":
+				if len(v.Args) == 1 {
+					x, err := t.lowerExpr(v.Args[0], vars, nil)
+					if err != nil {
+						return nil, err
+					}
+					if x.bits != 0 && !containsOp(x, "triangle") {
+						return node("triangle", -1, x), nil
+					}
 				}
 			case "sum":
 				if len(v.Args) == 1 {

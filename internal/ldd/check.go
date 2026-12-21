@@ -61,7 +61,7 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 	if err == nil {
 		r.Status = "proved"
 		switch {
-		case t.induction != "":
+		case t.induction != "" || len(t.folds) > 0:
 			r.Model = "induction"
 		case t.forked:
 			r.Model = "fork-join"
@@ -80,6 +80,7 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 	if t.induction != "" {
 		return r
 	}
+	t.sampleSlices()
 	inputs, got, want := t.findWitness(t.hints(log))
 	if inputs == nil {
 		return r

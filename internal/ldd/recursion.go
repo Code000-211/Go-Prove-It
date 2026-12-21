@@ -8,7 +8,7 @@ import (
 	"maps"
 )
 
-// A bounded recursive function has exactly one self-reference, in the step:
+// A scalar recurrence has exactly one self-reference, in the step:
 // if n == 0 { return base }; return ... F(n-1, unchanged...) ...
 func (t *target) lowerBody(vars map[string]*expr) (*expr, error) {
 	fn := t.info.Defs[t.fn.Name]
@@ -25,13 +25,12 @@ func (t *target) lowerBody(vars map[string]*expr) (*expr, error) {
 	}
 	params := fn.Type().(*types.Signature).Params()
 	if refs != 1 || !t.scalarOnly() || t.forked || params.Len() == 0 || len(body) != 2 {
-		return nil, fmt.Errorf("bounded recursion requires scalar inputs, a zero guard and a single recursive step")
+		return nil, fmt.Errorf("recursion requires scalar inputs, a zero guard and a single recursive step")
 	}
 	name := params.At(0).Name()
 	input := vars[name]
-	limit, ok := t.contract.Max[name]
-	if input == nil || input.bits <= 0 || !ok || limit > maxSteps {
-		return nil, fmt.Errorf("bounded recursion needs an unsigned first parameter %s with an explicit maximum of at most %d", name, maxSteps)
+	if input == nil || input.bits <= 0 {
+		return nil, fmt.Errorf("recursion requires an unsigned first parameter %s", name)
 	}
 	isParam := func(e ast.Expr, i int) bool {
 		id, ok := ast.Unparen(e).(*ast.Ident)
@@ -68,35 +67,26 @@ func (t *target) lowerBody(vars map[string]*expr) (*expr, error) {
 		}
 	}
 
-	// At depth d the argument is n-d. The bound forces a base return at
-	// depth limit. Each step uses the previous term once, keeping size linear.
+	// Compute F(0) once. A fold step at i represents F(i+1) with F(i)
+	// supplied by prev. Since i < n, the successor fits the input word.
+	// A contract maximum only narrows the domain, never the number of terms.
 	local := maps.Clone(vars)
 	local[name] = zero(input.bits)
 	stop, err := t.lowerExpr(base, local, t.info)
 	if err != nil {
 		return nil, err
 	}
+	local[name] = node("+", input.bits, node("iter", input.bits), num(1, input.bits))
+	t.recursive = node("prev", t.result)
 	defer func() { t.recursive = nil }()
-	out := stop
-	// Even a zero bound must validate the syntax of the unreachable step.
-	for k := max(limit, 1); k > 0; k-- {
-		depth := num(k-1, input.bits)
-		active := node(">", 0, input, depth)
-		local[name] = input
-		if k > 1 {
-			local[name] = node("-", input.bits, input, depth)
-		}
-		t.recursive = out
-		next, err := t.under(active, func() (*expr, error) { return t.lowerExpr(step, local, t.info) })
-		if err != nil {
-			return nil, err
-		}
-		if !withinLimit(next) {
-			return nil, fmt.Errorf("recursive expression exceeds 256 expanded nodes")
-		}
-		if limit != 0 {
-			out = node("if", t.result, active, next, stop)
-		}
+	next, err := t.lowerExpr(step, local, t.info)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	if !withinLimit(stop) || !withinLimit(next) {
+		return nil, fmt.Errorf("recursive expression exceeds 256 expanded nodes")
+	}
+	fold := node("fold", t.result, input, stop, next)
+	t.folds = append(t.folds, fold)
+	return fold, nil
 }

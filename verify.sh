@@ -13,6 +13,13 @@ mkdir -p .build
 go run ./cmd/gpi lean -spec "$advanced" -sha256 "$digest" > .build/Advanced.lean
 lean -DwarningAsError=true .build/Advanced.lean
 
+echo 'Checking the induction examples and replaying their proofs'
+induction=examples/induction/gpi.json
+digest=c5f8c3e6daa4bbb94a75a7b79f5412d2dfd545585466ce024f83ad0814774856
+go run ./cmd/gpi check -spec "$induction" -sha256 "$digest"
+go run ./cmd/gpi lean -spec "$induction" -sha256 "$digest" > .build/Induction.lean
+lean -DwarningAsError=true .build/Induction.lean
+
 echo 'Checking the original Go file and the Lean implementation'
 go generate ./...
 go test -count=1 ./...

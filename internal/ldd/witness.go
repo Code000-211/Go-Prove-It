@@ -14,13 +14,63 @@ func findWitness(impl, spec *expr, widths []int, hints [][]string) (inputs []str
 	return (&target{impl: impl, spec: spec, widths: widths}).findWitness(hints)
 }
 
-func holds(checks []*expr, args []*big.Int) bool {
+// This budget affects only the search for examples. A skipped input can never
+// discharge a proof or serve as evidence of a mismatch.
+const maxDiagnosticOps = 16384
+
+type diagnostic struct {
+	args []*big.Int
+	left int
+	iter *big.Int
+	prev []*big.Int
+}
+
+func (d *diagnostic) holds(checks []*expr) (holds, evaluated bool) {
 	for _, c := range checks {
-		if evaluate(c, args).Sign() == 0 {
-			return false
+		n := d.eval(c)
+		if n == nil {
+			return false, false
+		}
+		if n.Sign() == 0 {
+			return false, true
 		}
 	}
-	return true
+	return true, true
+}
+
+// Keep each evaluation local. A skipped tuple (empty expected value) cannot
+// overwrite part of a previous result. Prefer an undefined spec over a panic,
+// and a panic over an ordinary value mismatch.
+func (d *diagnostic) candidate(t *target, prior string) (string, string) {
+	if allowed, _ := d.holds(t.assumptions); !allowed {
+		return "", ""
+	}
+	specOK, complete := d.holds(t.specSafety)
+	if !complete {
+		return "", ""
+	}
+	if !specOK {
+		return "", undefinedSpec
+	}
+	if prior == panicResult {
+		return "", ""
+	}
+	safe, complete := d.holds(t.safety)
+	if !complete || safe && prior != "" {
+		return "", ""
+	}
+	b := d.eval(t.spec)
+	if b == nil {
+		return "", ""
+	}
+	if !safe {
+		return panicResult, formatValue(b, t.spec.bits)
+	}
+	a := d.eval(t.impl)
+	if a == nil || a.Cmp(b) == 0 {
+		return "", ""
+	}
+	return formatValue(a, t.impl.bits), formatValue(b, t.spec.bits)
 }
 
 // This search only suggests witnesses. Lean must check the proposed values.
@@ -32,27 +82,12 @@ func (t *target) findWitness(hints [][]string) (inputs []string, got, want strin
 	tried := 0
 	try := func() bool {
 		tried++
-		if !holds(t.assumptions, args) {
+		d := diagnostic{args: args, left: maxDiagnosticOps}
+		candidate, expected := d.candidate(t, got)
+		if expected == "" {
 			return false
 		}
-		// Prefer a partial specification over a panic, and a panic over
-		// an ordinary value mismatch. Never report values from unsafe reads.
-		switch {
-		case !holds(t.specSafety, args):
-			got, want = "", undefinedSpec
-		case got == panicResult:
-			return false
-		case !holds(t.safety, args):
-			got, want = panicResult, formatValue(evaluate(t.spec, args), t.spec.bits)
-		case inputs != nil:
-			return false
-		default:
-			a, b := evaluate(t.impl, args), evaluate(t.spec, args)
-			if a.Cmp(b) == 0 {
-				return false
-			}
-			got, want = formatValue(a, t.impl.bits), formatValue(b, t.spec.bits)
-		}
+		got, want = candidate, expected
 		inputs = make([]string, len(args))
 		for i, v := range args {
 			inputs[i] = formatValue(v, widths[i])
@@ -90,8 +125,16 @@ hintsLoop:
 
 	// Probe neighborhoods of literal cutoffs as well as machine boundaries.
 	var literals []uint64
+	counts := make([]bool, len(widths))
+	usesFold := false
 	var collect func(*expr)
 	collect = func(e *expr) {
+		if e.op == "fold" {
+			usesFold = true
+			if count := e.args[0]; count.op == "var" {
+				counts[count.index] = true
+			}
+		}
 		if e.op == "lit" && e.bits != 0 {
 			if n, err := strconv.ParseUint(e.value, 10, 64); err == nil {
 				literals = append(literals, n, n-1, n+1)
@@ -119,6 +162,24 @@ hintsLoop:
 			if n <= maximum && !seen[n] {
 				choices[i] = append(choices[i], new(big.Int).SetUint64(n))
 				seen[n] = true
+			}
+		}
+	}
+
+	// Try small but nontrivial loop lengths with both unit and maximal
+	// elements. Cartesian enumeration often spends its budget at length 0.
+	if usesFold {
+		for _, count := range []int64{0, 1, 2, 3, 4, 8, 16, 17, 32, 64, 100, 127, 128} {
+			for _, j := range []int{1, 2} {
+				for i, v := range choices {
+					args[i] = v[min(j, len(v)-1)]
+					if counts[i] {
+						args[i] = big.NewInt(count)
+					}
+				}
+				if try() {
+					return
+				}
 			}
 		}
 	}
@@ -183,9 +244,68 @@ func formatValue(n *big.Int, bits int) string {
 }
 
 func evaluate(e *expr, args []*big.Int) *big.Int {
+	return (&diagnostic{args: args, left: maxDiagnosticOps}).eval(e)
+}
+
+// Evaluate simultaneous state transitions. allSteps checks the condition
+// before each transition, using the very same previous state as the step.
+func (d *diagnostic) fold(e, condition *expr) *big.Int {
+	if condition == nil && len(e.args) == 3 {
+		if p := e.progress(0, e.args[0]); p != nil {
+			return d.eval(p)
+		}
+	}
+	count := d.eval(e.args[0])
+	if count == nil || !count.IsInt64() || count.Int64() > int64(d.left) {
+		return nil
+	}
+	size := (len(e.args) - 1) / 2
+	state, next := make([]*big.Int, size), make([]*big.Int, size)
+	for i, init := range e.args[1 : size+1] {
+		state[i] = d.eval(init)
+		if state[i] == nil {
+			return nil
+		}
+	}
+	iter, prev := d.iter, d.prev
+	defer func() { d.iter, d.prev = iter, prev }()
+	for i := int64(0); i < count.Int64(); i++ {
+		d.iter, d.prev = big.NewInt(i), state
+		if condition != nil {
+			if ok := d.eval(condition); ok == nil || ok.Sign() == 0 {
+				return ok
+			}
+		}
+		for j, step := range e.args[size+1:] {
+			next[j] = d.eval(step)
+			if next[j] == nil {
+				return nil
+			}
+		}
+		state, next = next, state
+	}
+	if condition != nil {
+		return truthValue(true)
+	}
+	return state[e.index]
+}
+
+func (d *diagnostic) eval(e *expr) *big.Int {
+	if d.left <= 0 {
+		return nil
+	}
+	d.left--
 	switch e.op {
 	case "var":
-		return args[e.index]
+		return d.args[e.index]
+	case "prev":
+		return d.prev[e.index]
+	case "iter":
+		return d.iter
+	case "fold":
+		return d.fold(e, nil)
+	case "allSteps":
+		return d.fold(e.args[0], e.args[1])
 	case "lit":
 		if e.bits == 0 {
 			return truthValue(e.value == "true")
@@ -194,19 +314,56 @@ func evaluate(e *expr, args []*big.Int) *big.Int {
 		return n
 	}
 
-	a := evaluate(e.args[0], args)
+	a := d.eval(e.args[0])
+	if a == nil {
+		return nil
+	}
 	switch e.op {
+	case "triangle":
+		if a.BitLen() > 4096 {
+			return nil
+		} // Bound growth under repeated squaring.
+		n := new(big.Int).Add(a, big.NewInt(1))
+		return n.Mul(n, a).Rsh(n, 1)
+	case "read", "sum":
+		// Only the attached samples can be nonzero. Even for a huge length
+		// or index, never allocate or iterate over the full slice.
+		samples := e.args[1:]
+		if e.op == "read" {
+			if !a.IsUint64() || a.Uint64() >= uint64(len(samples)) {
+				return new(big.Int)
+			}
+			return d.eval(samples[a.Uint64()])
+		}
+		n := new(big.Int)
+		for i, sample := range samples {
+			if a.IsUint64() && uint64(i) >= a.Uint64() {
+				break
+			}
+			v := d.eval(sample)
+			if v == nil {
+				return nil
+			}
+			n.Add(n, v)
+		}
+		return n
 	case "wrap":
 		return new(big.Int).Mod(a, new(big.Int).Lsh(big.NewInt(1), uint(e.index)))
 	case "!":
 		return truthValue(a.Sign() == 0)
 	case "if":
 		if a.Sign() != 0 {
-			return evaluate(e.args[1], args)
+			return d.eval(e.args[1])
 		}
-		return evaluate(e.args[2], args)
+		return d.eval(e.args[2])
 	}
-	b := evaluate(e.args[1], args)
+	if e.op == "&&" && a.Sign() == 0 || e.op == "||" && a.Sign() != 0 {
+		return a
+	}
+	b := d.eval(e.args[1])
+	if b == nil {
+		return nil
+	}
 	n := new(big.Int)
 	switch e.op {
 	case "&&":

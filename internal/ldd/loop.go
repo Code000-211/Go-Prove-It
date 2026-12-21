@@ -5,16 +5,12 @@ import (
 	"go/ast"
 	"go/token"
 	"maps"
+	"slices"
 )
-
-// Input-dependent unrolling is legal only with a reviewed bound. There is
-// no implicit fuel: exhausting this limit is a translation error.
-const maxSteps = 16
 
 type loopPlan struct {
 	index, value *ast.Ident
 	bound        *expr
-	steps        uint64
 	fixed        string
 	slice        string
 	body         []ast.Stmt
@@ -66,9 +62,6 @@ func (t *target) plan(stmt ast.Stmt, vars map[string]*expr) (loopPlan, error) {
 			return p, err
 		}
 		if p.bound.op == "lit" && p.bound.bits > 0 && t.info.Types[end].Value != nil {
-			if _, err := fmt.Sscan(p.bound.value, &p.steps); err != nil || p.steps > maxSteps {
-				return p, fmt.Errorf("constant loop limit must be at most %d", maxSteps)
-			}
 			return p, nil
 		}
 		p.fixed = ident(end)
@@ -78,12 +71,35 @@ func (t *target) plan(stmt ast.Stmt, vars map[string]*expr) (loopPlan, error) {
 			return p, fmt.Errorf("expected a constant, unsigned parameter or slice length as loop limit")
 		}
 	}
-	var ok bool
-	p.steps, ok = t.contract.Max[p.fixed]
-	if !ok || p.steps > maxSteps {
-		return p, fmt.Errorf("loop needs max for %s of at most %d or a supported induction pattern", p.fixed, maxSteps)
-	}
 	return p, nil
+}
+
+// Only variables written by the body belong in the fold state. All other
+// inputs retain their original meaning, including inside conditional updates.
+func loopWrites(body []ast.Stmt, outer map[string]*expr) []string {
+	var names []string
+	var collect func([]ast.Stmt)
+	collect = func(stmts []ast.Stmt) {
+		for _, stmt := range stmts {
+			var name string
+			switch a := stmt.(type) {
+			case *ast.IfStmt:
+				collect(a.Body.List)
+			case *ast.IncDecStmt:
+				name = ident(a.X)
+			case *ast.AssignStmt:
+				if len(a.Lhs) == 1 {
+					name = ident(a.Lhs[0])
+				}
+			}
+			if outer[name] != nil {
+				names = append(names, name)
+			}
+		}
+	}
+	collect(body)
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
@@ -91,30 +107,48 @@ func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
 	if err != nil {
 		return err
 	}
-	// Even a zero bound must not allow unsupported statements through.
-	for i := uint64(0); i < max(1, p.steps); i++ {
-		env := maps.Clone(vars)
-		idx := num(i, p.bound.bits)
-		if p.index != nil && p.index.Name != "_" {
-			env[p.index.Name] = idx
-		}
-		if p.value != nil && p.value.Name != "_" {
-			v, err := t.observe(p.slice, idx, false)
-			if err != nil {
-				return err
-			}
-			env[p.value.Name] = v
-		}
-		var guard *expr
-		if p.fixed != "" || p.steps == 0 {
-			guard = node("<", 0, idx, p.bound)
-		}
-		if err := t.iteration(p.body, env, vars, p.fixed, guard); err != nil {
+	// Lower one symbolic step. The previous state is read simultaneously,
+	// then assignments update the step environment in Go statement order.
+	names := loopWrites(p.body, vars)
+	env := maps.Clone(vars)
+	args := []*expr{p.bound}
+	for i, name := range names {
+		args = append(args, vars[name])
+		env[name] = &expr{op: "prev", bits: vars[name].bits, index: i}
+	}
+	idx := node("iter", p.bound.bits)
+	if p.index != nil && p.index.Name != "_" {
+		env[p.index.Name] = idx
+	}
+	firstCheck := len(t.safety)
+	if p.value != nil && p.value.Name != "_" {
+		v, err := t.observe(p.slice, idx, false)
+		if err != nil {
 			return err
 		}
-		for k := range vars {
-			vars[k] = env[k]
+		env[p.value.Name] = v
+	}
+	if err := t.iteration(p.body, env, vars, p.fixed, nil); err != nil {
+		return err
+	}
+	for _, name := range names {
+		args = append(args, env[name])
+	}
+	if len(names) == 0 {
+		// Even a loop without assignments can panic while testing a guard.
+		args = append(args, zero(8), node("prev", 8))
+	}
+	first := &expr{op: "fold", bits: args[1].bits, group: len(t.folds), args: args}
+	for i, name := range names {
+		if i == 0 {
+			vars[name] = first
+		} else {
+			vars[name] = &expr{op: "fold", bits: args[i+1].bits, group: first.group, index: i, args: args}
 		}
+	}
+	t.folds = append(t.folds, first)
+	for i := firstCheck; i < len(t.safety); i++ {
+		t.safety[i] = node("allSteps", 0, first, t.safety[i])
 	}
 	return nil
 }

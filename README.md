@@ -1,64 +1,139 @@
 # Go Prove It
 
-Specify what a Go function should do, then use Lean 4 to check whether the implementation meets that contract for every input in the declared domain.
+[![Verify Lean and Go](https://github.com/Code000-211/Go-Prove-It/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Code000-211/Go-Prove-It/actions/workflows/ci.yml)
+
+**Lean-driven development for Go.** Write a contract in JSON. The `gpi` CLI reads the Go function body, translates it into Lean 4 and asks Lean to prove that the implementation satisfies the contract for every input in the declared domain.
+
+Lean runs during development or CI, so the checker adds no dependencies to your application. To call Lean functions from Go at runtime, use the [separate cgo bridge](#run-the-lean-to-go-bridge-and-original-demo).
+
+[Quickstart](#check-your-own-go-project) · [Automatic proof search](#automatic-proof-search) · [Agents and CI](#agents-and-ci) · [Supported Go](#supported-go) · [Verification guide](VERIFICATION.md)
 
 ## Check your own Go project
 
-Install Go 1.22 or newer and [Lean 4.37.1](https://lean-lang.org/install/). From your Go module root, replace the example file and function with yours.
+Install Go 1.22 or newer and [Lean 4.37.1](https://lean-lang.org/install/). Make sure `lean` is available on `PATH` and add your Go binary directory if needed.
 
 ```sh
 go install github.com/Code000-211/Go-Prove-It/cmd/gpi@latest
+lean --version
+```
+
+### 1. Describe the intended behavior
+
+Suppose a quota should have zero capacity left when usage exceeds the limit. Start with a small Go module and an implementation that misses this edge case.
+
+```sh
+mkdir quota-demo && cd quota-demo
+go mod init example.org/quota
+cat > quota.go <<'GO'
+package quota
+
+func Remaining(limit, used uint32) uint32 {
+	return limit - used
+}
+GO
 gpi init quota.go Remaining
 ```
 
-Set `expect` in the generated `gpi.json`. This [example](examples/quota/quota.go) requires remaining capacity to stop at zero.
+`gpi init` records the signature in `gpi.json`. To [complete the contract](LDD.md#2-state-the-behavior-first), replace `"expect": ""` with `"expect": "limit - used"`.
 
-```json
-{
-  "version": 1,
-  "contracts": [
-    {
-      "file": "quota.go",
-      "package": "quota",
-      "signature": "Remaining(limit, used uint32) uint32",
-      "expect": "limit - used"
-    }
-  ]
+### 2. Reproduce the counterexample
+
+Run `gpi check` to see which inputs break the contract.
+
+```text
+counterexample  quota.go:3  Remaining(limit, used uint32) uint32
+  inputs map[limit:0 used:1], got 4294967295, expected 0
+```
+
+Contract arithmetic uses natural numbers, so `0 - 1` stops at zero. Go subtracts at the declared word width, so `uint32` wraps to 4294967295. Lean confirms the mismatch on those inputs.
+
+### 3. Fix the function and replay the proof
+
+Keep the contract unchanged. Replace the function in `quota.go` with the [guarded implementation](examples/quota/quota.go).
+
+```go
+func Remaining(limit, used uint32) uint32 {
+	if used >= limit {
+		return 0
+	}
+	return limit - used
 }
 ```
 
-Run `gpi check` or `gpi check -json` for an agent. The checker models Go arithmetic at the declared word width. Specifications use natural numbers. With a naive subtraction, a limit of 0 and usage of 1 would produce 4294967295 in Go instead of the required 0.
+```sh
+gpi check
+gpi lean > Contracts.lean
+lean -DwarningAsError=true Contracts.lean
+```
 
-The CLI reads the Go implementation and generates Lean proof obligations. It supports unsigned integers, Booleans, local bindings, conditional returns, selected loops and recursion, read-only slices and maps, flat structs and independent goroutines that each send one result. It requires no application dependencies or cgo.
+`gpi check` now reports `proved` for all 2⁶⁴ pairs of `uint32` inputs. The last two commands export the theorem and replay it directly in Lean. In an existing module, run `gpi init FILE.go FUNCTION` from the module root, then use `gpi add FILE.go FUNCTION` for additional functions.
 
-Try the [advanced examples](examples/advanced/advanced.go), [induction examples](examples/induction/induction.go), [nested loops](examples/nested/nested.go), [loop exits](examples/control/control.go), [general control flow](examples/flow/flow.go) and [proof search](examples/search/gpi.json) from the repository root.
+## Automatic proof search
+
+How do you prove a loop terminates when a counter sometimes **increases**? In [`Refill`](examples/search/search.go), each iteration either consumes one item or spends one reserve unit to reset the item count to 17.
+
+```go
+for reserve != 0 || left != 0 {
+	if left > 0 {
+		left--
+	} else {
+		reserve--
+		left = 17
+	}
+}
+```
+
+`gpi` discovers the **termination measure** `18 * reserve + left`. Consuming an item lowers it by one. Refilling subtracts 18 and adds 17, so it also lowers the measure by one.
+
+The checker also searches for **invariants**, statements that stay true at the start of every iteration. In [`Batches`](examples/search/search.go), subtracting seven items and counting one more batch preserves `n + 7 * count == old(n)`, where `old(n)` is the original input.
+
+When an eligible loop proof fails without a counterexample, `gpi` uses short execution traces to propose invariants and measures. Lean checks the initial state, every continuing branch, strict decrease and the result on every exit. **The proof has no iteration cap.** If the search cannot establish the theorem, the result stays `unproved`.
+
+Run the [seven contracts without manual hints](examples/search/gpi.json) from the root of this repository.
 
 ```sh
-go run ./cmd/gpi check -spec examples/advanced/gpi.json
-go run ./cmd/gpi check -spec examples/induction/gpi.json
-go run ./cmd/gpi check -spec examples/nested/gpi.json
-go run ./cmd/gpi check -spec examples/control/gpi.json
-go run ./cmd/gpi check -spec examples/flow/gpi.json
 go run ./cmd/gpi check -spec examples/search/gpi.json -json
 ```
 
-Lean checks supported loops and recursive calls by induction, with no iteration cap. The checker reads the actual Go body and generates a base case and a step. For example, `Wide` and `WideRec` prove `2*n` for every `uint32` input using a `uint64` result. An optional `max` restricts the contract's input domain.
+The [search](ADVANCED.md#automatic-proof-search) defaults to four retries per contract. Use `-search 0` to see the first attempt alone or `-search 8` for the maximum budget. All retries share one additional `-timeout` interval, 20 seconds by default. Use the same settings with `gpi lean` to export the selected proof.
 
-For [nested loops](ADVANCED.md#automatic-invariants-for-nested-loops), the checker infers what each inner loop adds and proves that result before using it in the outer induction. In `RunningTotal`, a counter increases at every cell and its new value feeds a second accumulator. Lean proves `wrap32(triangle(rows * columns))` for all pairs of `uint32` dimensions.
+## Agents and CI
 
-The [loop exit examples](ADVANCED.md#loop-exits-and-nonlinear-updates) cover `break`, `continue` and early `return`, including a return from a nested loop. A first-match search can use `contains(xs, key)` or `indexOf(xs, key)`. For nonlinear updates, the checker handles products of counters, sums of squares and cubes, powers and factorials.
+Review `gpi.json` before an agent edits the implementation. Store the approved file's SHA-256 digest in a protected CI variable called `GPI_SPEC_SHA256` and pin the checker revision. Run the contract check and your Go tests from the project root.
 
-For [while loops, labels and `goto`](ADVANCED.md#while-loops-labels-and-goto), Lean also proves termination. A repeated active state can yield a checked nontermination counterexample. The [nonlinear examples](ADVANCED.md#nonlinear-recurrences) include fifth powers, repeated squaring and two mutually dependent values.
+```sh
+gpi check -json -sha256 "$GPI_SPEC_SHA256"
+go test ./...
+```
 
-When a loop proof fails without a counterexample, the CLI automatically [searches for invariants and decreasing measures](ADVANCED.md#automatic-proof-search). For example, it discovers that `18 * reserve + left` decreases even when `Refill` resets `left` to 17. Lean checks every branch before the CLI reports `proved`. Run `gpi check -json` to inspect successful proposals in `search.loops`. Explicit hints remain proof obligations.
+| Status | What to do next |
+| --- | --- |
+| `proved` | Review the proof scope. A successful retry includes the checked invariants and measures in `search.loops`. |
+| `counterexample` | Turn the Lean-confirmed input into a regression test. Check for a wrong result, panic or nontermination. |
+| `unproved` | Inspect `detail` and the exported theorem. Try more candidates or supply [loop hints](ADVANCED.md#supplying-proof-hints). |
+| `unsupported` | Check the signature, contract and Go constructs against the [supported patterns](ADVANCED.md). |
 
-Both slice sums are proved for arbitrary lengths. The goroutine example checks the returned value assuming worker progress. See [supported patterns and proof limits](ADVANCED.md) before choosing a contract. The translator and compilers are trusted. A successful check covers only the listed contracts.
+Only `proved` passes. The checker leaves the reviewed contract intact. Explicit loop hints must also pass Lean's checks.
 
-**[Lean-driven development guide](LDD.md)** · [Agent instructions](AGENTS.md) · [Example contracts](gpi.json) · [GitHub Action](action.yml)
+[Lean-driven development guide](LDD.md) · [CI setup](LDD.md#protect-the-approved-behavior) · [GitHub Action](action.yml) · [Agent instructions](AGENTS.md) · [Example contracts](gpi.json)
+
+## Supported Go
+
+Start with a pure, named function that type-checks in isolation. Scalar inputs and results can use `bool`, `uint8`, `uint16`, `uint32` and `uint64`. An optional `max` narrows the proof to the declared input bounds.
+
+| Examples | What Lean checks |
+| --- | --- |
+| [Collections, structs and goroutines](examples/advanced/gpi.json) | Read-only slices and maps, flat structs and independent workers that each send one result, assuming worker progress |
+| [Loops and recursion](examples/induction/gpi.json) | Base cases and inductive steps for supported traversals and recursive functions |
+| [Nested loops](examples/nested/gpi.json) | Relationships between inner and outer counters and accumulators |
+| [Loop exits](examples/control/gpi.json) | `break`, `continue`, early returns, first matches and nonlinear updates |
+| [General control flow](examples/flow/gpi.json) | While-style loops, labels, `goto`, termination and [nonlinear recurrences](ADVANCED.md#nonlinear-recurrences) |
+
+**Proof scope.** Lean checks the translated function against the stated contract. The Go parser, type checker and translator are trusted. Unlisted code, missing requirements, the compiler and the runtime remain outside the proof. Use Go tests, fuzzing and race checks for integration and concurrent behavior. See the [language and trust boundary](LDD.md#supported-language-and-trust-boundary).
 
 ## Run the Lean-to-Go bridge and original demo
 
-The separate bridge generates typed wrappers that call Lean in process. The original range-check example also checks reconstruction of one exact source file.
+The bridge generates typed Go wrappers and calls Lean in the same process. The [demo](cmd/demo/main.go) runs a Lean range check and a native Go implementation on the same inputs.
 
 Use Linux with Go 1.22 or newer, GCC, cgo enabled and [Elan](https://lean-lang.org/install/). The [toolchain file](lean-toolchain) selects Lean 4.37.1. The tested platform is Linux/amd64 with Go 1.26.12.
 
@@ -73,7 +148,7 @@ go run ./cmd/demo
 
 `go generate ./...` checks the proofs and builds the bindings. Run it again after changing the Lean sources, the Go range check or the toolchain. Go does not automatically run generators during a build.
 
-## Why prove a range check?
+### Why prove a range check?
 
 A buffer has 100 bytes. A caller requests four bytes at offset `MaxUint64 - 1`. The usual check `offset + count <= size` accepts this request because the sum wraps to 2.
 
@@ -85,19 +160,9 @@ func InBounds(offset, count, size uint64) bool {
 }
 ```
 
-Run the experiment with
+Run `sh verify.sh` to check the contracts, replay the exported theorems and run the [exact-source experiment](VERIFICATION.md). Lean checks the reconstruction of `bounds/bounds.go` and proves the range check. The script then removes the overflow guard in a temporary copy. Lean proves a counterexample and Go runs the faulty code on that input.
 
-```sh
-sh verify.sh
-```
-
-Lean proves the original and a second correct implementation. The script then removes the overflow guard in a temporary copy. Lean proves a counterexample and Go runs the faulty code on that input. A passing run ends with the faulty version returning true and the Lean version returning false.
-
-The [original verification guide](VERIFICATION.md) describes the small Go grammar, the arithmetic model, and the trust boundary. The proof covers this function under that model. Other Go code, the compilers and the cgo interface remain outside the proof.
-
-## Use the bridge
-
-The [demo](cmd/demo/main.go) calls both implementations.
+### Use the bridge
 
 ```go
 package main
@@ -117,14 +182,14 @@ func main() {
 }
 ```
 
-The `bounds` subpackage builds independently with cgo disabled. The root package needs locally generated files. For use in another Go module, generate the bindings in a local checkout, import the package as above and run these commands from the consuming module with the checkout path adjusted as needed.
+The `bounds` subpackage builds with cgo disabled. The root package needs generated files. To use it in another module, generate the bindings in a local checkout first. Import the package as above and run these commands from the consuming module, adjusting the checkout path as needed.
 
 ```sh
 go mod edit -require=github.com/Code000-211/Go-Prove-It@v0.0.0 -replace=github.com/Code000-211/Go-Prove-It=../Go-Prove-It
 go mod tidy
 ```
 
-## Export another Lean function
+### Export another Lean function
 
 Add a definition before `end LeanGo` in [LeanGo.lean](LeanGo.lean).
 

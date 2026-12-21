@@ -15,7 +15,7 @@ Use Linux with a C compiler, cgo, Go 1.22 or later, and the Lean version in `lea
 sh verify.sh
 ```
 
-The script checks [gpi.json](gpi.json), generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
+The script checks [gpi.json](gpi.json) and the [advanced contracts](examples/advanced/gpi.json), replays the generated advanced theorems, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
 
 | Go expression after `return` | Result |
 | --- | --- |
@@ -41,3 +41,14 @@ The parser supports the fixed signature and file shape in `bounds/bounds.go`. It
 The proof relies on the correspondence between this small evaluator, its source renderer and Go semantics, including the standard meanings of `uint64` and `bool`. It also relies on the build reading the same file. Compiler correctness, machine code, the cgo interface, and other Go functions are outside the proof.
 
 For routine checks run `go generate ./... && go test ./...`. The generation step rebuilds the proof from the current file. Running `go test` alone exercises the compiled code and skips the proof step.
+
+
+## Implementation checks in the reusable CLI
+
+The [CLI](LDD.md) uses a separate Go parser and type checker. Its trusted translator matches the selected implementation to a typed expression, an unrolled recurrence or an induction pattern. Lean checks the resulting value equation and the required indexing conditions. The [supported patterns](ADVANCED.md) describe the precise restrictions, including the progress assumption for independent goroutines.
+
+For a concrete regression, `FirstOrZero` in [advanced.go](examples/advanced/advanced.go) satisfies `choose(len(xs) > 0, xs[0], 0)`. Removing the empty-slice guard produces a kernel-confirmed indexing panic at length zero. The [safety tests](internal/ldd/constraints_test.go) check this panic and also verify that a counterexample outside a declared maximum is rejected. Run the tests without modifying the example files.
+
+```sh
+go test -count=1 ./internal/ldd -run 'TestLeanConstraints|TestWitnessRespectsAssumptions|TestAdvancedContracts'
+```

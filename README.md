@@ -1,6 +1,6 @@
 # Go Prove It
 
-Specify what a Go function should do, then use Lean 4 to check whether the implementation meets that contract for every input in the supported types.
+Specify what a Go function should do, then use Lean 4 to check whether the implementation meets that contract for every input in the declared domain.
 
 ## Check your own Go project
 
@@ -29,7 +29,15 @@ Set `expect` in the generated `gpi.json`. This [example](examples/quota/quota.go
 
 Run `gpi check` or `gpi check -json` for an agent. The checker models Go arithmetic at the declared word width. Specifications use natural numbers. With a naive subtraction, a limit of 0 and usage of 1 would produce 4294967295 in Go instead of the required 0.
 
-The CLI supports a small, pure subset of Go with unsigned integers, Booleans, local bindings and conditional returns. It generates proof obligations directly from source. There are no application dependencies or cgo requirements for the CLI. The translator and compilers are trusted. A successful check covers the listed contracts only.
+The CLI reads the Go implementation and generates Lean proof obligations. It supports unsigned integers, Booleans, local bindings, conditional returns, selected loops and recursion, read-only slices and maps, flat structs and independent goroutines that each send one result. It requires no application dependencies or cgo.
+
+Try the [eight advanced examples](examples/advanced/advanced.go) from the repository root.
+
+```sh
+go run ./cmd/gpi check -spec examples/advanced/gpi.json
+```
+
+Lean proves both slice sums by induction for arbitrary lengths. The two doubling examples use an explicit bound of four steps. The goroutine example checks the returned value assuming worker progress. See [supported patterns and proof limits](ADVANCED.md) before choosing a contract. The translator and compilers are trusted. A successful check covers only the listed contracts.
 
 **[Lean-driven development guide](LDD.md)** · [Agent instructions](AGENTS.md) · [Example contracts](gpi.json) · [GitHub Action](action.yml)
 

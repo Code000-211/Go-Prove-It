@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Code000-211/Go-Prove-It/internal/ldd"
 )
@@ -21,28 +22,45 @@ type config struct {
 
 // encoding/json normally accepts duplicate keys and matches fields without
 // regard to case. A reviewed contract must have only one interpretation.
-func uniqueKeys(d *json.Decoder) error {
+func uniqueKeys(d *json.Decoder, limits bool) error {
 	token, err := d.Token()
 	if err != nil {
 		return err
+	}
+	if limits && token != json.Delim('{') {
+		return fmt.Errorf("max must be an object of uint64 limits")
 	}
 	if token != json.Delim('{') && token != json.Delim('[') {
 		return nil
 	}
 	keys := map[string]bool{}
 	for d.More() {
+		var key string
 		if token == json.Delim('{') {
 			k, err := d.Token()
 			if err != nil {
 				return err
 			}
-			key := k.(string) // json.Valid has already checked the structure.
-			if keys[key] || strings.ToLower(key) != key {
-				return fmt.Errorf("duplicate or miscapitalized key %q", key)
+			key = k.(string) // json.Valid has already checked the structure.
+			if keys[key] {
+				return fmt.Errorf("duplicate key %q", key)
 			}
 			keys[key] = true
+			// Limit names are case-sensitive Go inputs, not schema fields.
+			// A pointer distinguishes explicit null from the valid bound 0.
+			if limits {
+				var value *uint64
+				if err := d.Decode(&value); err != nil || value == nil || key == "" {
+					return fmt.Errorf("max requires named uint64 limits, invalid entry %q", key)
+				}
+				continue
+			}
+			// Reject Unicode case-fold aliases such as long s for 's' as well.
+			if strings.Trim(key, "abcdefghijklmnopqrstuvwxyz") != "" {
+				return fmt.Errorf("invalid schema key %q", key)
+			}
 		}
-		if err := uniqueKeys(d); err != nil {
+		if err := uniqueKeys(d, key == "max"); err != nil {
 			return err
 		}
 	}
@@ -52,10 +70,10 @@ func uniqueKeys(d *json.Decoder) error {
 
 func decode(raw []byte) (config, error) {
 	var c config
-	if !json.Valid(raw) {
+	if !utf8.Valid(raw) || !json.Valid(raw) {
 		return c, fmt.Errorf("invalid JSON")
 	}
-	if err := uniqueKeys(json.NewDecoder(bytes.NewReader(raw))); err != nil {
+	if err := uniqueKeys(json.NewDecoder(bytes.NewReader(raw)), false); err != nil {
 		return c, err
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))

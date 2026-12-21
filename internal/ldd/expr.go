@@ -5,7 +5,7 @@ type expr struct {
 	op    string
 	bits  int
 	value string // decimal literal or Boolean
-	index int    // parameter position
+	index int    // parameter position, or word width for wrap
 	args  []*expr
 }
 

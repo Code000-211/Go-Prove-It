@@ -52,7 +52,7 @@ Here subtraction in the specification is subtraction on natural numbers with a f
 
 ## 3. Let an agent implement and check
 
-Run `gpi check -json`. A panic is unsupported. Replacing it with `return limit - used` should produce a confirmed counterexample. One failing pair is limit 0 and used 1, for which Go returns 4294967295. Give the agent the reported inputs, ask it to turn them into a Go regression test, and keep the contract fixed.
+Run `gpi check -json`. An explicit call to `panic` is unsupported. Replacing it with `return limit - used` should produce a confirmed counterexample. One failing pair is limit 0 and used 1, for which Go returns 4294967295. Give the agent the reported inputs, ask it to turn them into a Go regression test, and keep the contract fixed.
 
 A correct implementation handles exhausted capacity first.
 
@@ -78,8 +78,8 @@ The last two commands are optional. They let you inspect and replay the proof. R
 
 | Status | Meaning | Next action |
 | --- | --- | --- |
-| `proved` | Lean checked equivalence for all inputs of this modeled function | Run tests for integration and uncovered behavior |
-| `counterexample` | Lean confirmed specific inputs, actual modeled output and expected output | Reproduce in Go, add a regression test and fix the implementation |
+| `proved` | Lean checked the modeled implementation over the declared domain, including any `max` bounds | Run tests for integration and uncovered behavior |
+| `counterexample` | Lean confirmed specific inputs, a modeled output or indexing panic, and the expected output | Reproduce in Go, add a regression test and fix the implementation |
 | `unproved` | Timeout, missing Lean, or the tactics could not establish the theorem | Inspect the theorem and diagnostic. Keep the check failing |
 | `unsupported` | The target, signature, types, syntax or expectation could not be modeled | Correct the target or isolate a smaller pure function |
 
@@ -120,9 +120,10 @@ Require this check before merging. Protect workflow edits, the verifier revision
 
 ## Supported language and trust boundary
 
-* Target a named, non-generic top-level function in a local active Go file. It must type-check in isolation with up to 32 named parameters and one unnamed result. Supported types are `bool`, `uint8`, `uint16`, `uint32` and `uint64`.
-* Write pure expressions, immutable single-variable `:=` bindings, early-return guards or fully returning `if/else` branches. Comparisons, Boolean operators, addition, subtraction, multiplication by a constant and two-argument built-in `min` and `max` are supported. Each expression is limited to 256 nodes after expansion.
+* Target a named, non-generic top-level function in a local active Go file. It must type-check in isolation with up to 32 named parameters and one unnamed result. The scalar types are `bool`, `uint8`, `uint16`, `uint32` and `uint64`.
+* Write pure expressions, single-variable `:=` or `var` bindings, early-return guards or fully returning `if/else` branches. Comparisons, Boolean operators, addition, subtraction, multiplication by a constant and two-argument built-in `min` and `max` are supported. Each expression is limited to 256 nodes after expansion.
 * Expectations use Go operator precedence. Numbers are unbounded naturals, decimal literals have up to 78 digits, subtraction saturates at zero and `choose(condition, a, b)` selects a branch. Reference only parameters. The expected output must match the Boolean or numeric result kind.
-* Go intermediate arithmetic wraps at the actual word width. Inputs are modeled as bounded natural numbers, with Booleans encoded as 0 or 1. The proof compares the two outputs for every representable input. When proof search fails, the checker tries solver suggestions and up to 512 total candidate tuples. Only a separate kernel check of a concrete disagreement earns `counterexample`. A search can miss a witness.
+* Go intermediate arithmetic wraps at the actual word width. Inputs are modeled as bounded natural numbers, with Booleans encoded as 0 or 1. The proof compares the two outputs for every representable input within the contract bounds. When proof search fails, the checker tries solver suggestions and up to 512 total candidate tuples. Only a separate kernel check of a concrete disagreement earns `counterexample`. A search can miss a witness.
+* See [advanced contracts](ADVANCED.md) for loops, recursion, slices, maps, structs and goroutines. The [example contract file](examples/advanced/gpi.json) shows `max` for inclusive bounds, `fields` for named struct inputs and guarded lookups. A proof by induction can cover arbitrary slice lengths. A bounded proof applies only within the reviewed limits. A fork/join proof assumes worker progress.
 * The Go parser, type checker, file selection and translation to Lean are trusted. The exported theorem concerns this translation. Compare it with the original [exact-source experiment](VERIFICATION.md), which separately checks reconstruction of one fixed Go file. Neither approach verifies the Go compiler, binaries or runtime.
-* Use the default build context. Custom tags, overlays, test files, cgo targets, mutable state, loops, helper calls, slices, pointers, floats, concurrency and I/O are outside this verifier. Run Go tests, fuzzing and race checks for the rest. Unlisted functions and missing business requirements are never inferred from a green report.
+* Use the default build context. Custom tags, overlays, test files, cgo targets, shared mutable state, arbitrary helper calls, pointers, floats, general concurrency and I/O are outside this verifier. Run Go tests, fuzzing and race checks for the rest. Unlisted functions and missing business requirements are never inferred from a green report.

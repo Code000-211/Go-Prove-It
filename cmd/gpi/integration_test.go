@@ -97,7 +97,19 @@ func TestExternalModule(t *testing.T) {
 		t.Setenv("GOFLAGS", "-tags=other")
 		run(false, "check", "-json")
 	})
+	write("check.go", head+"answer := make(chan bool)\ngo func(){answer <- start <= size && count <= size-start}()\nreturn <-answer\n}\n")
+	if out := run(true, "check"); !bytes.Contains(out, []byte("model fork-join")) || bytes.Contains(out, []byte("  max ")) {
+		t.Fatalf("unexpected fork/join scope: %s", out)
+	}
 	write("check.go", head+"return start+count <= size\n}\n")
+	// With start fixed at zero the addition cannot overflow. The same
+	// implementation must fail below when the bound is removed.
+	bounded := bytes.Replace(raw, []byte(`"expect":`), []byte(`"max":{"start":0},"expect":`), 1)
+	write("gpi.json", string(bounded))
+	if out := run(true, "check"); !bytes.Contains(out, []byte("model bounded")) || !bytes.Contains(out, []byte(`max {"start":0}`)) {
+		t.Fatalf("missing proof scope: %s", out)
+	}
+	write("gpi.json", string(raw))
 	bad := check("counterexample")
 	input := func(name string) uint64 {
 		n, err := strconv.ParseUint(bad.Inputs[name], 10, 64)

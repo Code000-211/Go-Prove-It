@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "file": "examples/advanced/advanced.go",
+      "package": "advanced",
+      "signature": "Sum(xs []uint32) uint32",
+      "expect": "wrap32(sum(xs))"
+    },
+    {
+      "file": "examples/advanced/advanced.go",
+      "package": "advanced",
+      "signature": "SumRec(xs []uint32) uint32",
+      "expect": "wrap32(sum(xs))"
+    },
+    {
+      "file": "examples/advanced/advanced.go",
+      "package": "advanced",
+      "signature": "Double(n uint32) uint32",
+      "expect": "2 * n",
+      "max": {"n": 4}
+    },
+    {
+      "file": "examples/advanced/advanced.go",
+      "package": "advanced",
+      "signature": "DoubleRec(n uint32) uint32",
+      "expect": "2 * n",
+      "max": {"n": 4}
+    },
+    {
+      "file": "examples/advanced/advanced.go",
+      "package": "advanced",
+      "signature": "FirstOrZero(xs []uint16) uint16",
+      "expect": "choose(len(xs) > 0, xs[0], 0)"
+    },
+    {
+      "file": "examples/advanced/advanced.go",
+      "package": "advanced",
+      "signature": "Lookup(m map[uint8]uint16, key uint8, fallback uint16) uint16",
+      "expect": "choose(has(m, key), m[key], fallback)"
+    },
+    {
+      "file": "examples/advanced/advanced.go",
+      "package": "advanced",
+      "signature": "Contains(w Window, position uint32) bool",
+      "fields": ["Window.Enabled bool", "Window.Start uint32", "Window.End uint32"],
+      "expect": "w.Enabled && w.Start <= position && position < w.End"
+    },
+    {
+      "file": "examples/advanced/advanced.go",
+      "package": "advanced",
+      "signature": "ParallelMax(a, b, c, d uint32) uint32",
+      "expect": "max(max(a, b), max(c, d))"
+    }
+  ]
+}

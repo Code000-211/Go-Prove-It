@@ -4,12 +4,14 @@ package ldd
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
 type Result struct {
 	Contract
+	Model      string            `json:"model,omitempty"`
 	Line       int               `json:"line,omitempty"`
 	SourceHash string            `json:"source_sha256,omitempty"`
 	Status     string            `json:"status"`
@@ -27,6 +29,9 @@ func prepare(c Contract) (*target, error) {
 	}
 	if c.Package != t.contract.Package || c.Signature != t.contract.Signature {
 		return nil, fmt.Errorf("contract mismatch, found %s.%s", t.contract.Package, t.contract.Signature)
+	}
+	if !slices.Equal(c.Fields, t.contract.Fields) {
+		return nil, fmt.Errorf("contract mismatch for named struct fields, found %q", t.contract.Fields)
 	}
 	t.contract = c
 	if err := t.lower(); err != nil {
@@ -55,6 +60,14 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 	log, err := runLean(ctx, fmt.Sprintf("gpi%d", id), t.proof(id), timeout)
 	if err == nil {
 		r.Status = "proved"
+		switch {
+		case t.induction != "":
+			r.Model = "induction"
+		case t.forked:
+			r.Model = "fork-join"
+		case len(c.Max) > 0:
+			r.Model = "bounded"
+		}
 		return r
 	}
 	r.Status = "unproved"
@@ -63,7 +76,11 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 		return r
 	}
 	r.Detail += ": " + strings.SplitN(log, "\n", 2)[0]
-	inputs, got, want := findWitness(t.impl, t.spec, t.widths, t.hints(log))
+	// An induction proof has no finite expression tree to replay.
+	if t.induction != "" {
+		return r
+	}
+	inputs, got, want := t.findWitness(t.hints(log))
 	if inputs == nil {
 		return r
 	}
@@ -75,6 +92,11 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 	r.Inputs = map[string]string{}
 	for i, v := range inputs {
 		r.Inputs[t.names[i]] = v
+	}
+	if want == undefinedSpec {
+		r.Status = "unsupported"
+		r.Detail = fmt.Sprintf("expect indexes a slice out of bounds at %v", r.Inputs)
+		return r
 	}
 	r.Got, r.Want = got, want
 	return r

@@ -18,36 +18,28 @@ func (t *target) block(stmts []ast.Stmt, vars map[string]*expr) (*expr, error) {
 	for i, s := range stmts {
 		last := i == len(stmts)-1
 		switch v := s.(type) {
-		case *ast.AssignStmt:
-			if v.Tok != token.DEFINE || len(v.Lhs) != 1 || len(v.Rhs) != 1 {
-				return nil, fmt.Errorf("only single immutable locals (:=) are supported")
-			}
-			id, ok := v.Lhs[0].(*ast.Ident)
-			if !ok || id.Name == "_" || reserved(id.Name) || vars[id.Name] != nil {
-				return nil, fmt.Errorf("unsupported binding or shadowed variable")
-			}
-			if _, ok := widths[t.info.Defs[id].Type().String()]; !ok {
-				return nil, fmt.Errorf("unsupported local type for %s", id)
-			}
-			val, err := lowerExpr(v.Rhs[0], vars, t.info)
-			if err != nil {
+		case *ast.AssignStmt, *ast.DeclStmt:
+			if err := t.bind(s, vars); err != nil {
 				return nil, err
 			}
-			vars[id.Name] = val
+		case *ast.ForStmt, *ast.RangeStmt:
+			if err := t.loop(s, vars); err != nil {
+				return nil, err
+			}
 		case *ast.ReturnStmt:
 			if !last || len(v.Results) != 1 {
 				return nil, fmt.Errorf("expected a single terminal return")
 			}
-			return lowerExpr(v.Results[0], vars, t.info)
+			return t.lowerExpr(v.Results[0], vars, t.info)
 		case *ast.IfStmt:
 			if v.Init != nil || v.Else != nil && !last {
 				return nil, fmt.Errorf("unsupported if statement, use a returning guard")
 			}
-			cond, err := lowerExpr(v.Cond, vars, t.info)
+			cond, err := t.lowerExpr(v.Cond, vars, t.info)
 			if err != nil {
 				return nil, err
 			}
-			yes, err := t.block(v.Body.List, maps.Clone(vars))
+			yes, err := t.under(cond, func() (*expr, error) { return t.block(v.Body.List, maps.Clone(vars)) })
 			if err != nil {
 				return nil, err
 			}
@@ -58,7 +50,7 @@ func (t *target) block(stmts []ast.Stmt, vars map[string]*expr) (*expr, error) {
 			case *ast.IfStmt:
 				rest = []ast.Stmt{other}
 			}
-			no, err := t.block(rest, vars)
+			no, err := t.under(node("!", 0, cond), func() (*expr, error) { return t.block(rest, vars) })
 			if err != nil {
 				return nil, err
 			}
@@ -72,7 +64,7 @@ func (t *target) block(stmts []ast.Stmt, vars map[string]*expr) (*expr, error) {
 
 // A nil type table selects specification arithmetic. A specification has no
 // access to function locals, package names, Go calls or raw Lean syntax.
-func lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) (*expr, error) {
+func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) (*expr, error) {
 	if info != nil {
 		// Go evaluates constant subexpressions exactly before converting them.
 		if tv := info.Types[e]; tv.Value != nil {
@@ -84,6 +76,9 @@ func lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) (*expr, erro
 				return &expr{op: "lit", value: tv.Value.String()}, nil
 			case constant.Int:
 				bits, ok := widths[tv.Type.String()]
+				if tv.Type.String() == "int" && constant.Sign(tv.Value) >= 0 {
+					bits, ok = indexBits, true
+				}
 				if ok && bits > 0 {
 					return &expr{op: "lit", bits: bits, value: tv.Value.ExactString()}, nil
 				}
@@ -107,8 +102,12 @@ func lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) (*expr, erro
 			return nil, fmt.Errorf("expected a decimal natural number (up to 78 digits)")
 		}
 		return &expr{op: "lit", bits: -1, value: v.Value}, nil
+	case *ast.IndexExpr:
+		return t.index(v, vars, info)
+	case *ast.SelectorExpr:
+		return fieldExpr(v, vars)
 	case *ast.ParenExpr:
-		return lowerExpr(v.X, vars, info)
+		return t.lowerExpr(v.X, vars, info)
 	case *ast.BinaryExpr:
 		op = v.Op.String()
 		operands = []ast.Expr{v.X, v.Y}
@@ -120,7 +119,58 @@ func lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) (*expr, erro
 		operands = []ast.Expr{v.X}
 	case *ast.CallExpr:
 		fn, ok := v.Fun.(*ast.Ident)
-		if !ok || v.Ellipsis.IsValid() || !((fn.Name == "min" || fn.Name == "max") && len(v.Args) == 2 || info == nil && fn.Name == "choose" && len(v.Args) == 3) {
+		if !ok || v.Ellipsis.IsValid() {
+			return nil, fmt.Errorf("unsupported call %s", types.ExprString(v))
+		}
+		if info != nil && t.recursive != nil && fn.Name == t.fn.Name.Name {
+			return t.recursive, nil
+		}
+		if fn.Name == "len" && len(v.Args) == 1 {
+			if seq := t.sequences[ident(v.Args[0])]; seq != nil {
+				x := *seq.length
+				if info == nil {
+					x.bits = -1
+				}
+				return &x, nil
+			}
+		}
+		if info != nil && fn.Name == "int" && len(v.Args) == 1 {
+			x, err := t.lowerExpr(v.Args[0], vars, info)
+			if err != nil {
+				return nil, err
+			}
+			if (x.op == "var" || x.op == "lit") && x.bits > 0 && x.bits <= indexBits {
+				copy := *x
+				copy.bits = indexBits
+				return &copy, nil
+			}
+		}
+		if info == nil {
+			switch fn.Name {
+			case "has":
+				if len(v.Args) == 2 {
+					_, present, err := t.mapRead(&ast.IndexExpr{X: v.Args[0], Index: v.Args[1]}, vars, nil)
+					return present, err
+				}
+			case "sum":
+				if len(v.Args) == 1 {
+					return t.sliceSum(ident(v.Args[0]))
+				}
+			case "wrap8", "wrap16", "wrap32", "wrap64":
+				if len(v.Args) == 1 {
+					x, err := t.lowerExpr(v.Args[0], vars, nil)
+					if err != nil {
+						return nil, err
+					}
+					if x.bits != 0 {
+						wrapped := node("wrap", -1, x)
+						wrapped.index = widths["uint"+fn.Name[4:]]
+						return wrapped, nil
+					}
+				}
+			}
+		}
+		if !((fn.Name == "min" || fn.Name == "max") && len(v.Args) == 2 || info == nil && fn.Name == "choose" && len(v.Args) == 3) {
 			return nil, fmt.Errorf("unsupported call %s", types.ExprString(v.Fun))
 		}
 		op = fn.Name
@@ -129,8 +179,19 @@ func lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) (*expr, erro
 		return nil, fmt.Errorf("unsupported expression %T", e)
 	}
 	var args []*expr
-	for _, arg := range operands {
-		a, err := lowerExpr(arg, vars, info)
+	for i, arg := range operands {
+		lower := func() (*expr, error) { return t.lowerExpr(arg, vars, info) }
+		var a *expr
+		var err error
+		if i > 0 && (op == "&&" || op == "||" || op == "choose") {
+			guard := args[0]
+			if op == "||" || i == 2 {
+				guard = node("!", 0, guard)
+			}
+			a, err = t.under(guard, lower)
+		} else {
+			a, err = lower()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -155,6 +216,9 @@ func lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) (*expr, erro
 			return node(op, 0, args...), nil
 		}
 	case "+", "-", "*", "min", "max":
+		if a.bits == indexBits {
+			return nil, fmt.Errorf("signed int arithmetic is unsupported")
+		}
 		if op == "*" && a.op != "lit" && b.op != "lit" {
 			return nil, fmt.Errorf("multiplication requires a constant operand")
 		}
@@ -195,4 +259,78 @@ func supportedConstant(e ast.Expr) bool {
 		return widths[fn.Name] > 0 && len(v.Args) == 1 && supportedConstant(v.Args[0])
 	}
 	return false
+}
+
+func (t *target) fresh(id *ast.Ident, vars map[string]*expr) bool {
+	return id != nil && id.Name != "_" && !reserved(id.Name) && !t.aggregates[id.Name] && vars[id.Name] == nil && t.info.Defs[id] != nil
+}
+
+func (t *target) bind(stmt ast.Stmt, vars map[string]*expr) error {
+	var names []*ast.Ident
+	var rhs ast.Expr
+	switch v := stmt.(type) {
+	case *ast.AssignStmt:
+		if v.Tok != token.DEFINE || len(v.Lhs) > 2 || len(v.Rhs) != 1 {
+			return fmt.Errorf("expected a fresh local or comma-ok map lookup")
+		}
+		for _, e := range v.Lhs {
+			id, ok := e.(*ast.Ident)
+			if !ok {
+				return fmt.Errorf("expected an identifier")
+			}
+			names = append(names, id)
+		}
+		rhs = v.Rhs[0]
+	case *ast.DeclStmt:
+		decl, ok := v.Decl.(*ast.GenDecl)
+		if !ok || decl.Tok != token.VAR || len(decl.Specs) != 1 {
+			return fmt.Errorf("expected a single var declaration")
+		}
+		spec := decl.Specs[0].(*ast.ValueSpec)
+		if len(spec.Names) != 1 || len(spec.Values) > 1 {
+			return fmt.Errorf("expected a single local")
+		}
+		names = spec.Names
+		if len(spec.Values) == 1 {
+			rhs = spec.Values[0]
+		}
+	}
+	for _, id := range names {
+		if len(names) == 2 && id.Name == "_" {
+			continue
+		}
+		if !t.fresh(id, vars) {
+			return fmt.Errorf("unsupported binding or shadowed variable %s", id)
+		}
+		if _, ok := widths[t.info.Defs[id].Type().String()]; !ok {
+			return fmt.Errorf("unsupported local type for %s", id)
+		}
+	}
+	if len(names) == 2 {
+		idx, ok := ast.Unparen(rhs).(*ast.IndexExpr)
+		if !ok {
+			return fmt.Errorf("expected comma-ok map lookup")
+		}
+		value, present, err := t.mapRead(idx, vars, t.info)
+		if err != nil {
+			return err
+		}
+		for i, v := range []*expr{value, present} {
+			if names[i].Name != "_" {
+				vars[names[i].Name] = v
+			}
+		}
+		return nil
+	}
+	id := names[0]
+	val := zero(widths[t.info.Defs[id].Type().String()])
+	if rhs != nil {
+		x, err := t.lowerExpr(rhs, vars, t.info)
+		if err != nil {
+			return err
+		}
+		val = x
+	}
+	vars[id.Name] = val
+	return nil
 }

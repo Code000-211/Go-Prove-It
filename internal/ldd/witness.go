@@ -5,24 +5,59 @@ import (
 	"strconv"
 )
 
+const (
+	undefinedSpec = "undefined"
+	panicResult   = "panic"
+)
+
+func findWitness(impl, spec *expr, widths []int, hints [][]string) (inputs []string, got, want string) {
+	return (&target{impl: impl, spec: spec, widths: widths}).findWitness(hints)
+}
+
+func holds(checks []*expr, args []*big.Int) bool {
+	for _, c := range checks {
+		if evaluate(c, args).Sign() == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // This search only suggests witnesses. Lean must check the proposed values.
 // A failed search says nothing about whether the contract holds.
-func findWitness(impl, spec *expr, widths []int, hints [][]string) (inputs []string, got, want string) {
+func (t *target) findWitness(hints [][]string) (inputs []string, got, want string) {
 	const limit = 512
+	widths := t.widths
 	args := make([]*big.Int, len(widths))
 	tried := 0
 	try := func() bool {
 		tried++
-		a, b := evaluate(impl, args), evaluate(spec, args)
-		if a.Cmp(b) == 0 {
+		if !holds(t.assumptions, args) {
 			return false
+		}
+		// Prefer a partial specification over a panic, and a panic over
+		// an ordinary value mismatch. Never report values from unsafe reads.
+		switch {
+		case !holds(t.specSafety, args):
+			got, want = "", undefinedSpec
+		case got == panicResult:
+			return false
+		case !holds(t.safety, args):
+			got, want = panicResult, formatValue(evaluate(t.spec, args), t.spec.bits)
+		case inputs != nil:
+			return false
+		default:
+			a, b := evaluate(t.impl, args), evaluate(t.spec, args)
+			if a.Cmp(b) == 0 {
+				return false
+			}
+			got, want = formatValue(a, t.impl.bits), formatValue(b, t.spec.bits)
 		}
 		inputs = make([]string, len(args))
 		for i, v := range args {
 			inputs[i] = formatValue(v, widths[i])
 		}
-		got, want = formatValue(a, impl.bits), formatValue(b, spec.bits)
-		return true
+		return want == undefinedSpec || len(t.specSafety) == 0 && (got == panicResult || len(t.safety) == 0)
 	}
 
 	// Treat solver output as untrusted, including its sizes and types.
@@ -66,8 +101,13 @@ hintsLoop:
 			collect(child)
 		}
 	}
-	collect(spec)
-	collect(impl)
+	collect(t.spec)
+	collect(t.impl)
+	for _, checks := range [][]*expr{t.assumptions, t.specSafety, t.safety} {
+		for _, c := range checks {
+			collect(c)
+		}
+	}
 	choices := make([][]*big.Int, len(widths))
 	for i, w := range widths {
 		maximum := uint64(1)<<w - 1
@@ -156,6 +196,8 @@ func evaluate(e *expr, args []*big.Int) *big.Int {
 
 	a := evaluate(e.args[0], args)
 	switch e.op {
+	case "wrap":
+		return new(big.Int).Mod(a, new(big.Int).Lsh(big.NewInt(1), uint(e.index)))
 	case "!":
 		return truthValue(a.Sign() == 0)
 	case "if":

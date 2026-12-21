@@ -5,6 +5,14 @@ cd "$(dirname "$0")"
 echo "Checking gpi.json contracts"
 go run ./cmd/gpi check
 
+echo 'Checking advanced contracts and replaying the exported proofs'
+advanced=examples/advanced/gpi.json
+digest=f8cff228ba73ac633fb1a90914cc5cfb97775e328ac99354600db6114c7f56de
+go run ./cmd/gpi check -spec "$advanced" -sha256 "$digest"
+mkdir -p .build
+go run ./cmd/gpi lean -spec "$advanced" -sha256 "$digest" > .build/Advanced.lean
+lean -DwarningAsError=true .build/Advanced.lean
+
 echo 'Checking the original Go file and the Lean implementation'
 go generate ./...
 go test -count=1 ./...

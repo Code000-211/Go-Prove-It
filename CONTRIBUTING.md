@@ -1,6 +1,6 @@
 # Contributing to Go Prove It
 
-Follow the [setup instructions](README.md#try-it) and run the checks from the repository root.
+Follow the [setup instructions](README.md#check-your-own-go-project) and run the checks from the repository root.
 
 ```sh
 sh verify.sh
@@ -15,7 +15,7 @@ Format Go changes with `gofmt`. Keep generated bindings, native binaries and too
 
 Run `go test ./cmd/gpi ./internal/ldd` for a focused check. The CLI integration test builds a temporary consumer module and independently checks an overflow witness. It needs Lean to run.
 
-Review [gpi.json](gpi.json) separately from implementation changes. The workflow pins its SHA-256. An intentional requirement change needs an updated digest after review. Keep [LDD.md](LDD.md) and the CLI tests aligned with the modeled language.
+Review [gpi.json](gpi.json) separately from implementation changes. The workflow pins its SHA-256. The verification script also pins the [advanced examples](examples/advanced/gpi.json). An intentional requirement change needs an updated digest after review. Keep [LDD.md](LDD.md), [ADVANCED.md](ADVANCED.md) and the CLI tests aligned with the modeled language.
 
 ## Changing a proof
 

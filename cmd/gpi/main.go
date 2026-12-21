@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"go/build"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,14 +20,33 @@ const usage = `Usage:
   gpi init FILE.go FUNCTION   create gpi.json with an empty expectation
   gpi add FILE.go FUNCTION    append another target
   gpi check [-json] [-spec FILE] [-sha256 HEX] [-timeout 20s]
-  gpi lean [-spec FILE]       print theorems for inspection or replay
+  gpi lean [-spec FILE] [-sha256 HEX]    print theorems for inspection or replay
 
-Run from the project root. Only proved contracts pass. Run go test separately.`
+Run from the project root. Only proved contracts pass. Run go test separately.
+An optional "max" object sets inclusive limits on unsigned inputs or slice lengths.
+For example, "max": {"items": 8} restricts the proof to that input domain.`
 
 type report struct {
 	Digest  string       `json:"spec_sha256,omitempty"`
 	Results []ldd.Result `json:"results"`
 	Error   string       `json:"error,omitempty"`
+}
+
+func printResult(w io.Writer, r ldd.Result) {
+	fmt.Fprintf(w, "%s  %s:%d  %s\n", r.Status, r.File, r.Line, r.Signature)
+	if r.Model != "" {
+		fmt.Fprintln(w, "  model", r.Model)
+	}
+	if len(r.Max) != 0 {
+		limits, _ := json.Marshal(r.Max) // string keys and uint64 values only
+		fmt.Fprintf(w, "  max %s\n", limits)
+	}
+	if r.Detail != "" {
+		fmt.Fprintln(w, " ", r.Detail)
+	}
+	if r.Got != "" {
+		fmt.Fprintf(w, "  inputs %v, got %s, expected %s\n", r.Inputs, r.Got, r.Want)
+	}
 }
 
 // go/build cannot reproduce overlays or arbitrary go command flags. Never
@@ -127,13 +147,7 @@ func run(args []string) int {
 			exit = 1
 		}
 		if !*asJSON {
-			fmt.Printf("%s  %s:%d  %s\n", r.Status, r.File, r.Line, r.Signature)
-			if r.Detail != "" {
-				fmt.Println(" ", r.Detail)
-			}
-			if r.Got != "" {
-				fmt.Printf("  inputs %v, got %s, expected %s\n", r.Inputs, r.Got, r.Want)
-			}
+			printResult(os.Stdout, r)
 		}
 	}
 	if *asJSON {

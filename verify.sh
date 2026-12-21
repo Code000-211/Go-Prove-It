@@ -41,6 +41,13 @@ go run ./cmd/gpi check -spec "$flow" -sha256 "$digest"
 go run ./cmd/gpi lean -spec "$flow" -sha256 "$digest" > .build/Flow.lean
 lean -DwarningAsError=true .build/Flow.lean
 
+echo 'Checking loop proof search and replaying the discovered certificates'
+search=examples/search/gpi.json
+digest=a589f3b1747187b633d26e166d9faf702ac9c1e73eb9bfff059a837e1c38772f
+go run ./cmd/gpi check -spec "$search" -sha256 "$digest"
+go run ./cmd/gpi lean -spec "$search" -sha256 "$digest" > .build/Search.lean
+lean -DwarningAsError=true .build/Search.lean
+
 echo 'Checking the original Go file and the Lean implementation'
 go generate ./...
 go test -count=1 ./...

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "file": "examples/search/search.go",
+      "package": "search",
+      "signature": "Drain(a, b uint16) uint16",
+      "expect": "wrap16(a + b)"
+    },
+    {
+      "file": "examples/search/search.go",
+      "package": "search",
+      "signature": "Batches(n uint32) uint32",
+      "expect": "n / 7"
+    },
+    {
+      "file": "examples/search/search.go",
+      "package": "search",
+      "signature": "Refill(reserve, left uint32) uint32",
+      "expect": "0"
+    },
+    {
+      "file": "examples/search/search.go",
+      "package": "search",
+      "signature": "Advance(n, m uint32) uint32",
+      "expect": "wrap32(n + m)"
+    },
+    {
+      "file": "examples/search/search.go",
+      "package": "search",
+      "signature": "Restart(n uint8) uint8",
+      "expect": "n"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "Reduce(n uint32) uint32",
+      "expect": "min(n, 1)"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "OffDiagonal(rows, columns uint32) uint32",
+      "expect": "rows - columns"
+    }
+  ]
+}

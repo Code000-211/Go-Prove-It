@@ -31,7 +31,7 @@ Run `gpi check` or `gpi check -json` for an agent. The checker models Go arithme
 
 The CLI reads the Go implementation and generates Lean proof obligations. It supports unsigned integers, Booleans, local bindings, conditional returns, selected loops and recursion, read-only slices and maps, flat structs and independent goroutines that each send one result. It requires no application dependencies or cgo.
 
-Try the [advanced examples](examples/advanced/advanced.go), [induction examples](examples/induction/induction.go), [nested loops](examples/nested/nested.go), [loop exits](examples/control/control.go) and [general control flow](examples/flow/flow.go) from the repository root.
+Try the [advanced examples](examples/advanced/advanced.go), [induction examples](examples/induction/induction.go), [nested loops](examples/nested/nested.go), [loop exits](examples/control/control.go), [general control flow](examples/flow/flow.go) and [proof search](examples/search/gpi.json) from the repository root.
 
 ```sh
 go run ./cmd/gpi check -spec examples/advanced/gpi.json
@@ -39,6 +39,7 @@ go run ./cmd/gpi check -spec examples/induction/gpi.json
 go run ./cmd/gpi check -spec examples/nested/gpi.json
 go run ./cmd/gpi check -spec examples/control/gpi.json
 go run ./cmd/gpi check -spec examples/flow/gpi.json
+go run ./cmd/gpi check -spec examples/search/gpi.json -json
 ```
 
 Lean checks supported loops and recursive calls by induction, with no iteration cap. The checker reads the actual Go body and generates a base case and a step. For example, `Wide` and `WideRec` prove `2*n` for every `uint32` input using a `uint64` result. An optional `max` restricts the contract's input domain.
@@ -47,7 +48,9 @@ For [nested loops](ADVANCED.md#automatic-invariants-for-nested-loops), the check
 
 The [loop exit examples](ADVANCED.md#loop-exits-and-nonlinear-updates) cover `break`, `continue` and early `return`, including a return from a nested loop. A first-match search can use `contains(xs, key)` or `indexOf(xs, key)`. For nonlinear updates, the checker handles products of counters, sums of squares and cubes, powers and factorials.
 
-For [while loops, labels and `goto`](ADVANCED.md#while-loops-labels-and-goto), Lean also proves termination. A repeated active state can yield a checked nontermination counterexample. The [nonlinear examples](ADVANCED.md#nonlinear-recurrences) include fifth powers, repeated squaring and two mutually dependent values. You can supply an invariant or decreasing measure when inference needs help. Lean checks those hints against the Go transitions.
+For [while loops, labels and `goto`](ADVANCED.md#while-loops-labels-and-goto), Lean also proves termination. A repeated active state can yield a checked nontermination counterexample. The [nonlinear examples](ADVANCED.md#nonlinear-recurrences) include fifth powers, repeated squaring and two mutually dependent values.
+
+When a loop proof fails without a counterexample, the CLI automatically [searches for invariants and decreasing measures](ADVANCED.md#automatic-proof-search). For example, it discovers that `18 * reserve + left` decreases even when `Refill` resets `left` to 17. Lean checks every branch before the CLI reports `proved`. Run `gpi check -json` to inspect successful proposals in `search.loops`. Explicit hints remain proof obligations.
 
 Both slice sums are proved for arbitrary lengths. The goroutine example checks the returned value assuming worker progress. See [supported patterns and proof limits](ADVANCED.md) before choosing a contract. The translator and compilers are trusted. A successful check covers only the listed contracts.
 

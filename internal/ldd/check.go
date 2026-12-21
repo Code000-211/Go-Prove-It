@@ -16,7 +16,8 @@ type Cycle struct {
 }
 
 type Result struct {
-	Cycle *Cycle `json:"cycle,omitempty"`
+	Cycle  *Cycle        `json:"cycle,omitempty"`
+	Search *SearchReport `json:"search,omitempty"`
 	Contract
 	Model      string            `json:"model,omitempty"`
 	Line       int               `json:"line,omitempty"`
@@ -47,7 +48,7 @@ func prepare(c Contract) (*target, error) {
 	return t, nil
 }
 
-// Proof renders an independently runnable Lean theorem.
+// Proof renders the first proof attempt without invoking Lean.
 func Proof(c Contract, id int) (string, error) {
 	t, err := prepare(c)
 	if err != nil {
@@ -57,14 +58,35 @@ func Proof(c Contract, id int) (string, error) {
 }
 
 func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Result {
-	r := Result{Contract: c, Status: "unsupported"}
+	return CheckWithSearch(ctx, c, id, timeout, DefaultSearch)
+}
+
+func CheckWithSearch(ctx context.Context, c Contract, id int, timeout time.Duration, limit int) Result {
 	t, err := prepare(c)
 	if err != nil {
-		r.Detail = err.Error()
-		return r
+		return Result{Contract: c, Status: "unsupported", Detail: err.Error()}
 	}
-	r.Line, r.SourceHash = t.line, t.hash
-	log, err := runLean(ctx, fmt.Sprintf("gpi%d", id), t.proof(id), timeout)
+	r := Result{Contract: c, Line: t.line, SourceHash: t.hash}
+	t.check(ctx, &r, id, timeout, limit)
+	return r
+}
+
+// Export selects the same checked certificate as check. If Lean cannot
+// establish one, retain the first script for inspection and diagnosis.
+func Export(ctx context.Context, c Contract, id int, timeout time.Duration, limit int) (string, error) {
+	t, err := prepare(c)
+	if err != nil {
+		return "", err
+	}
+	if limit <= 0 || !t.searchable() {
+		return t.proof(id), nil
+	}
+	return t.check(ctx, &Result{Contract: c}, id, timeout, limit), nil
+}
+
+func (t *target) check(ctx context.Context, r *Result, id int, timeout time.Duration, limit int) string {
+	proof := t.proof(id)
+	log, err := runLean(ctx, fmt.Sprintf("gpi%d", id), proof, timeout)
 	if err == nil {
 		r.Status = "proved"
 		switch {
@@ -74,32 +96,40 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 			r.Model = "induction"
 		case t.forked:
 			r.Model = "fork-join"
-		case len(c.Max) > 0:
+		case len(r.Max) > 0:
 			r.Model = "bounded"
 		}
-		return r
+		return proof
 	}
 	r.Status = "unproved"
 	r.Detail = err.Error()
 	if log == "" {
-		return r
+		return proof
 	}
 	r.Detail += ": " + strings.SplitN(log, "\n", 2)[0]
 	// An induction proof has no finite expression tree to replay.
 	if t.induction != "" {
-		return r
+		return proof
 	}
 	if t.flow != nil {
 		r.Detail += " (could not prove the exit value, safety, invariant or strict decrease)"
 	}
-	t.sampleSlices()
+	restore := t.sampleSlices()
 	inputs, got, want := t.findWitness(t.hints(log))
 	if inputs == nil {
-		return r
+		restore()
+		if limit > 0 && t.searchable() && ctx.Err() == nil {
+			if p := t.search(ctx, r, id, timeout, min(limit, MaxSearch), proof); p != "" {
+				r.Status, r.Model, r.Detail = "proved", "control-flow", ""
+				return p
+			}
+		}
+		return proof
 	}
+	defer restore()
 	if _, err := runLean(ctx, "witness", t.refutation(inputs, got, want), timeout); err != nil {
 		r.Detail += " (witness confirmation failed: " + err.Error() + ")"
-		return r
+		return proof
 	}
 	r.Status, r.Detail = "counterexample", ""
 	r.Inputs = map[string]string{}
@@ -109,11 +139,11 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 	if want == undefinedSpec {
 		r.Status = "unsupported"
 		r.Detail = fmt.Sprintf("expect indexes a slice out of bounds at %v", r.Inputs)
-		return r
+		return proof
 	}
 	if got == cycleResult {
 		r.Cycle = &Cycle{Start: t.flow.witness.steps, Period: t.flow.witness.period}
 	}
 	r.Got, r.Want = got, want
-	return r
+	return proof
 }

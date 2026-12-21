@@ -65,6 +65,8 @@ func (t *target) flowInvariants(inputs map[string]*expr) error {
 	for _, h := range f.heads {
 		c := hints[h]
 		h.custom = c.Invariant != ""
+		h.fixedRank = c.Decreases != ""
+		h.bounds = len(bounds)
 		h.invariant = slices.Clone(bounds)
 		if !reachable[h] {
 			h.invariant = append(h.invariant, boolean(false))

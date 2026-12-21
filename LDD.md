@@ -83,7 +83,11 @@ The last two commands are optional. They let you inspect and replay the proof. R
 | `unproved` | Timeout, missing Lean, or the tactics could not establish the theorem | Inspect the theorem and diagnostic. Keep the check failing |
 | `unsupported` | The target, signature, types, syntax or expectation could not be modeled | Correct the target or isolate a smaller pure function |
 
-`gpi check` returns 0 only when every contract passes, 1 for failed obligations and 2 for a configuration or invocation error. Use `-json` for a report with `spec_sha256`, `results` and an optional `error`. The result includes a source hash when translation succeeds. Witness values are strings to preserve uint64 precision. The default `-timeout 20s` applies per Lean call. Paths in a custom `-spec FILE` are relative to the working directory.
+`gpi check` returns 0 only when every contract passes, 1 for failed obligations and 2 for a configuration or invocation error. Use `-json` for a report with `spec_sha256`, `results` and an optional `error`. The result includes a source hash when translation succeeds. Witness values are strings to preserve uint64 precision. The default `-timeout 20s` applies separately to the initial proof and any witness confirmation. Paths in a custom `-spec FILE` are relative to the working directory.
+
+For eligible loops, `gpi check` automatically [searches for invariants and termination measures](ADVANCED.md#automatic-proof-search) when the first proof fails without a counterexample. Up to four retries share one additional timeout interval per contract. The checker keeps `gpi.json`, any explicit hints and the approved digest intact. A successful retry includes `search.loops` in the JSON report. Use `search.attempts` to track the number of retries.
+
+For a remaining `unproved` result, inspect `detail` and the generated theorem. Use `-search 8` to allow more candidates or `-search 0` to inspect the first attempt. Use the same options for `gpi lean` to reproduce the selected proof. A failed search is still a failed check. Keep any change to reviewed contracts on a separate review path.
 
 ## Protect the approved behavior
 

@@ -15,7 +15,7 @@ Use Linux with a C compiler, cgo, Go 1.22 or later, and the Lean version in `lea
 sh verify.sh
 ```
 
-The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json), the [induction contracts](examples/induction/gpi.json), the [nested loop contracts](examples/nested/gpi.json), the [loop exit contracts](examples/control/gpi.json) and the [control flow contracts](examples/flow/gpi.json). It replays all five example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
+The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json), the [induction contracts](examples/induction/gpi.json), the [nested loop contracts](examples/nested/gpi.json), the [loop exit contracts](examples/control/gpi.json), the [control flow contracts](examples/flow/gpi.json) and the [proof search contracts](examples/search/gpi.json). It replays all six example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
 
 | Go expression after `return` | Result |
 | --- | --- |
@@ -57,7 +57,7 @@ go test -count=1 ./internal/ldd -run 'TestLeanConstraints|TestWitnessRespectsAss
 
 The [recurrence tests](internal/ldd/recurrence_test.go) compare generated theorem text for bounds of 17 and 1,000,000. Only the domain hypothesis changes in the counting example. The suite also checks a fixed loop at the maximum `uint64` count, an incorrect update after step 17 and an overflow in both recursive and iterative doubling. Each reported counterexample requires a separate Lean theorem.
 
-The [invariant tests](internal/ldd/invariant_test.go) compare the nested interpreter with compiled Go, replay proofs for multiple loop shapes and check rejection of unstable bounds. Deliberate errors include skipping column 17, overflowing an eight-bit counter and indexing an empty slice in a loop with an unused result. A correct constant result with an unsolved inner recurrence exercises the `unproved` path.
+The [invariant tests](internal/ldd/invariant_test.go) compare the nested interpreter with compiled Go, replay proofs for multiple loop shapes and check rejection of unstable bounds. Deliberate errors include skipping column 17, overflowing an eight-bit counter and indexing an empty slice in a loop with an unused result. A constant result with an unsolved inner recurrence stays `unproved` with search disabled. The fallback proves it by induction on a decreasing rank over the translated control flow.
 
 The [control flow tests](internal/ldd/control_test.go) compare 252 executions of a nested loop with compiled Go. The cases combine all three jumps, wraparound and empty ranges. Lean also checks that skipped reads need no bounds proof on unreachable paths, and confirms counterexamples for reachable unsafe reads, incorrect exits, a reversed membership test and nonlinear overflow.
 
@@ -66,3 +66,5 @@ go test -count=1 ./internal/ldd -run 'TestRecurrence|TestNested|TestInferred|Tes
 ```
 
 The [general control flow tests](internal/ldd/flow_test.go) compare 252 combinations of nested jumps and a backward `goto` with compiled Go. The proof tests cover successful termination, incorrect invariants and measures, unsafe reads, division by zero, an incorrect reference recurrence, and cycles with periods of one and 256 transitions. A diagnostic cutoff cannot establish a cycle. The [flow examples](examples/flow/flow_test.go) also compare fifth powers and repeated squaring with Go's `math/big` arithmetic.
+
+The [proof search tests](internal/ldd/proof_search_test.go) check that symbolic slices, input limits, the theorem statement and explicit proof hints survive retries. A loop stalls at 213 even though the sampled prefixes all decrease. Lean rejects the proposed proof and independently confirms the cycle. The [external module test](cmd/gpi/integration_test.go) exercises a rejected candidate followed by a successful retry and verifies that the approved contract file is byte-for-byte unchanged.

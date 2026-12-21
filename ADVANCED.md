@@ -167,6 +167,40 @@ The `control-flow` model translates the function into a deterministic state mach
 
 The generated theorem asserts that **some finite number of transitions reaches the specified result**. Lean checks the initial state, preservation of the candidate invariant, a strict decrease on each continuing transition and the value on every exit. Strong induction on a natural number proves termination. There is no iteration bound. A repeated active state can yield a `counterexample` with `got` equal to `nontermination`. The kernel checks the repeated state and proves that every finite run stays active. The JSON `cycle.start` and `cycle.period` count transitions between control points. A timeout or exhausted search leaves the contract `unproved`.
 
+### Automatic proof search
+
+Run the [seven contracts without hints](examples/search/gpi.json) from the project root. They cover five [new examples](examples/search/search.go) and two [existing loops](examples/flow/flow.go). Each contract uses the full input domain.
+
+```sh
+go run ./cmd/gpi check -spec examples/search/gpi.json -json
+go run ./cmd/gpi lean -spec examples/search/gpi.json > Search.lean
+lean -DwarningAsError=true Search.lean
+```
+
+To see where the first proof attempt stops, run `go run ./cmd/gpi check -search 0 -spec examples/search/gpi.json`. This comparison is expected to exit with status 1.
+
+| Function | What the search discovers |
+| --- | --- |
+| `Drain` | `wrap16(a + b + total) == wrap16(old(a) + old(b))` stays true. The natural number `a + b` decreases on either branch. |
+| `Batches` | Subtracting seven and incrementing the count preserves `n + 7 * count == old(n)`. |
+| `Refill` | The measure `18 * reserve + left` decreases by one even when spending a reserve unit resets `left` to 17. |
+| `Advance` | The remaining distances add up to `(n - i) + (m - j)`. Each iteration decreases one of them. |
+| `Restart` | A backward jump through the initializer decreases `n - visits`. The inner loop decreases `2 - i` between restarts. |
+| `Reduce` | Halving while `n > 1` preserves `min(n, 1) == min(old(n), 1)`. |
+| `OffDiagonal` | The inner counter satisfies `j <= i` because reaching the diagonal continues the outer loop. |
+
+When a loop proof fails, the checker first looks for a concrete counterexample, including a panic or a repeating state. If none is found, the checker can retry the proof on the control-flow graph. A failed induction for a counted loop can also use this path if the same typed body can be translated to the graph. The fallback skips recursive folds, fork/join folds and folds with map inputs. It leaves unsupported translations, missing Lean and timed-out initial invocations alone.
+
+The search examines up to 48 deterministic input tuples with small values and values near word boundaries. It records at most 24 visits to control points per tuple. It tries bounds from comparisons, conserved combinations of state variables, the expectation evaluated on current variables, and distances to guard thresholds. Changes in two counters suggest coefficients for equations or weighted measures. For example, when a drop of one unit can increase another counter by 17, the smallest integer weight that outweighs the increase is 18. The search also combines measures across nested loops and can treat jumps through an initializer as an outer loop. To bound the cost, it tries combinations from the first ten numeric slots and keeps at most twelve new relations and three candidate measures per control point.
+
+Each proposal must pass a **fresh Lean check of the complete theorem**. Lean must establish the initial invariant, preserve it, prove strict decrease on every continuing branch and reach the required result safely. A relation that fits a short prefix can fail later. The checker can drop inferred relations or try a different measure after a rejection. Explicit hints remain obligations throughout. Execution prefixes set no limit on the length of the proved run.
+
+Both `check` and `lean` accept `-search N` from 0 to 8. The default allows four additional Lean calls per eligible contract. All retries for that contract share one extra `-timeout` interval, 20 seconds by default. Search can run out of distinct proposals or time. An unresolved proof stays `unproved`.
+
+When search runs, `check -json` includes `search.attempts`. Only a successful retry includes `search.loops`, with each control point, invariant and measure displayed using Go names. Built-in word bounds are implicit in this display. When `search.lexicographic` is true, the measures are local parts of one combined rank. Generated names such as `#index1` refer to internal slots. Use the report for inspection and the Lean export for replay. Copying all local measures into a contract would give them global meaning.
+
+`gpi lean` uses the same search settings to select the proof. If no attempt succeeds it exports the original script for diagnosis. Use `gpi lean -search 0` for direct generation without invoking Lean. Always check the replay exit status.
+
 ### Supplying proof hints
 
 The checker tries distances to guard thresholds, countdowns, prefix values, nested loop order and first exit conditions. It also recognizes the preserved gcd in Euclid's algorithm. For a more involved loop, the optional `loops` array supplies candidates. For example, `Reduce` has the following contract.

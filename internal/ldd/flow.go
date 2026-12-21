@@ -34,7 +34,8 @@ type flowHead struct {
 	node               *instruction
 	body               *transition
 	condition, measure *expr
-	custom             bool
+	custom, fixedRank  bool
+	bounds             int
 	invariant          []*expr
 	index              *expr
 }

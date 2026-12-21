@@ -19,12 +19,13 @@ import (
 const usage = `Usage:
   gpi init FILE.go FUNCTION   create gpi.json with an empty expectation
   gpi add FILE.go FUNCTION    append another target
-  gpi check [-json] [-spec FILE] [-sha256 HEX] [-timeout 20s]
-  gpi lean [-spec FILE] [-sha256 HEX]    print theorems for inspection or replay
+  gpi check [-json] [-spec FILE] [-sha256 HEX] [-timeout 20s] [-search 4]
+  gpi lean [-spec FILE] [-sha256 HEX] [-timeout 20s] [-search 4]    export Lean proofs
 
 Run from the project root. Only proved contracts pass. Run go test separately.
 An optional "max" object sets inclusive limits on unsigned inputs or slice lengths.
 For example, "max": {"items": 8} restricts the proof to that input domain.
+Set -search to 0 through 8. Zero disables automatic loop proof retries.
 Optional "loops" entries propose invariants and decreasing measures for Lean.
 A "recurrence" defines independent base and step expressions for term(n, i).`
 
@@ -42,6 +43,15 @@ func printResult(w io.Writer, r ldd.Result) {
 	if len(r.Max) != 0 {
 		limits, _ := json.Marshal(r.Max) // string keys and uint64 values only
 		fmt.Fprintf(w, "  max %s\n", limits)
+	}
+	if s := r.Search; s != nil {
+		fmt.Fprintf(w, "  search attempts %d\n", s.Attempts)
+		if s.Lexicographic {
+			fmt.Fprintln(w, "  local measures combined in lexicographic order")
+		}
+		for _, h := range s.Loops {
+			fmt.Fprintf(w, "  %s invariant %s, decreases %s\n", h.At, h.Invariant, h.Decreases)
+		}
 	}
 	if r.Detail != "" {
 		fmt.Fprintln(w, " ", r.Detail)
@@ -112,8 +122,9 @@ func run(args []string) int {
 		return nil
 	})
 	timeout := fs.Duration("timeout", 20*time.Second, "timeout per Lean invocation")
+	limit := fs.Int("search", ldd.DefaultSearch, "maximum Lean proof retries for unproved loops (0 disables search)")
 	asJSON := fs.Bool("json", false, "emit machine-readable results")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *timeout <= 0 || (*asJSON && args[0] == "lean") {
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || *timeout <= 0 || *limit < 0 || *limit > ldd.MaxSearch || (*asJSON && args[0] == "lean") {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
@@ -134,7 +145,7 @@ func run(args []string) int {
 	if args[0] == "lean" {
 		var proofs strings.Builder
 		for i, rule := range c.Contracts {
-			p, err := ldd.Proof(rule, i)
+			p, err := ldd.Export(context.Background(), rule, i, *timeout, *limit)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 2
@@ -146,7 +157,7 @@ func run(args []string) int {
 	}
 	exit := 0
 	for i, rule := range c.Contracts {
-		r := ldd.Check(context.Background(), rule, i, *timeout)
+		r := ldd.CheckWithSearch(context.Background(), rule, i, *timeout, *limit)
 		rep.Results = append(rep.Results, r)
 		if r.Status != "proved" {
 			exit = 1

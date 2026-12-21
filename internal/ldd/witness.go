@@ -19,6 +19,7 @@ func findWitness(impl, spec *expr, widths []int, hints [][]string) (inputs []str
 const maxDiagnosticOps = 16384
 
 type diagnostic struct {
+	observe    func(*flowHead, []*big.Int)
 	slots, ref []*big.Int
 	index      *big.Int
 	series     *series

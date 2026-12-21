@@ -127,4 +127,56 @@ func TestExternalModule(t *testing.T) {
 	write("check.go", head+safe)
 	write("gpi.json", `{"version":1,"contracts":[]}`)
 	run(false, "check", "-json")
+
+	t.Run("loop search budget", func(t *testing.T) {
+		// In the first few iterations i stays below 50. That observation
+		// is not inductive. A later proposal drops it and keeps a+b.
+		write("check.go", `package quota
+func Finish(a, b uint16) uint16 {
+    var i uint16
+    for a != 0 || b != 0 {
+        if i > 50 { i = 0 }
+        i++
+        if a > 0 { a-- } else { b-- }
+    }
+    return a + b
+}`)
+		const contract = `{"version":1,"contracts":[{"file":"check.go","package":"quota","signature":"Finish(a, b uint16) uint16","expect":"0"}]}`
+		write("gpi.json", contract)
+		pin := fmt.Sprintf("%x", sha256.Sum256([]byte(contract)))
+		run(false, "check", "-search", "-1")
+		run(false, "lean", "-search", "9")
+		checkSearch := func(budget, status string, attempts int) {
+			t.Helper()
+			args := []string{"check", "-json", "-sha256", pin}
+			if budget != "" {
+				args = append(args, "-search", budget)
+			}
+			data := run(status == "proved", args...)
+			var got report
+			if err := json.Unmarshal(data, &got); err != nil || len(got.Results) != 1 || got.Results[0].Status != status {
+				t.Fatalf("unexpected result with budget %q: %s", budget, data)
+			}
+			s := got.Results[0].Search
+			if attempts == 0 {
+				if s != nil {
+					t.Fatalf("search was disabled: %s", data)
+				}
+				return
+			}
+			if s == nil || s.Attempts != attempts || got.Digest != pin {
+				t.Fatalf("unexpected search count or digest with budget %q: %s", budget, data)
+			}
+			if status == "unproved" && len(s.Loops) != 0 ||
+				status == "proved" && (len(s.Loops) != 1 || s.Loops[0].Decreases != "(a + b)") {
+				t.Fatalf("unexpected certificate with budget %q: %s", budget, data)
+			}
+		}
+		checkSearch("0", "unproved", 0)
+		checkSearch("1", "unproved", 1)
+		checkSearch("", "proved", 2)
+		if raw, err := os.ReadFile(filepath.Join(dir, "gpi.json")); err != nil || string(raw) != contract {
+			t.Fatal("proof search edited the approved contract")
+		}
+	})
 }

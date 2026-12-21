@@ -178,10 +178,12 @@ func (t *target) sliceSum(name string) (*expr, error) {
 
 // On proof failure only, try concrete sequences. The kernel receives exactly
 // these values and a zero tail. No sampling participates in the induction.
-func (t *target) sampleSlices() {
+func (t *target) sampleSlices() func() {
 	if !t.indexed {
-		return
+		return func() {}
 	}
+	names, widths := t.names, t.widths
+	original := make(map[*expr][]*expr)
 	samples := map[int][]*expr{}
 	for _, s := range t.orderedSequences() {
 		for j := 0; j < 3; j++ {
@@ -199,6 +201,7 @@ func (t *target) sampleSlices() {
 		}
 		seenExpr[e] = true
 		if (e.op == "read" || e.op == "sum") && len(e.args) == 1 || e.op == "find" && len(e.args) == 2 {
+			original[e] = e.args
 			e.args = append(e.args, samples[e.index]...)
 		}
 		for _, a := range e.args {
@@ -222,6 +225,16 @@ func (t *target) sampleSlices() {
 	for _, set := range [][]*expr{t.safety, t.specSafety, t.assumptions} {
 		for _, c := range set {
 			visit(c)
+		}
+	}
+	// A later proof attempt must use the original symbolic slices.
+	return func() {
+		t.names, t.widths = names, widths
+		for e, args := range original {
+			e.args = args
+		}
+		for _, s := range t.sequences {
+			s.samples = nil
 		}
 	}
 }

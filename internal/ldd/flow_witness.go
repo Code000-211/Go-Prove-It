@@ -59,6 +59,9 @@ func (d *diagnostic) execute(f *flow) (string, traceLength) {
 		}
 		seen[key] = steps
 		d.slots = next
+		if d.observe != nil {
+			d.observe(b.to, next)
+		}
 		b = b.to.body
 	}
 	return "", traceLength{}

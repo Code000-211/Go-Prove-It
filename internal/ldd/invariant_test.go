@@ -158,12 +158,17 @@ func TestNestedFailures(t *testing.T) {
 			t.Fatalf("the common assignment must replace the old state, got %+v", r)
 		}
 	})
-	t.Run("incomplete inference", func(t *testing.T) {
-		// The output is constant, but this state update needs a stronger
-		// invariant. A failed proof without a witness must stay unproved.
-		r := check(t, "(n uint8) uint8 {var s uint8;for range n {for range n {s=s*2+1}};return 0}", "0")
-		if r.Status != "unproved" {
-			t.Fatalf("unexpected result for a failed induction: %+v", r)
+	t.Run("retry an incomplete fold induction", func(t *testing.T) {
+		// The output is constant. The graph proof only needs the word
+		// bounds for s, even though its closed form is hard to infer.
+		c := exampleContract(t, "(n uint8) uint8 {var s uint8;for range n {for range n {s=s*2+1}};return 0}", "0", nil)
+		first := CheckWithSearch(context.Background(), c, 0, 20*time.Second, 0)
+		if first.Status != "unproved" || first.Search != nil {
+			t.Fatalf("unexpected result for a failed induction: %+v", first)
+		}
+		r := Check(context.Background(), c, 0, 20*time.Second)
+		if r.Status != "proved" || r.Model != "control-flow" || r.Search == nil || !r.Search.Lexicographic || len(r.Search.Loops) != 2 {
+			t.Fatalf("missing total correctness proof: %+v", r)
 		}
 	})
 }

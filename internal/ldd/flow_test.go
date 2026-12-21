@@ -138,7 +138,7 @@ func TestFlowCounterexamples(t *testing.T) {
 				c.Recurrence = &Recurrence{Base: []string{"a"}, Step: []string{"wrap8(prev(0)*prev(0)+1)"}}
 			}
 			r := Check(context.Background(), c, 0, 20*time.Second)
-			if r.Status != "counterexample" || r.Got == r.Want || tc.got != "" && r.Got != tc.got {
+			if r.Status != "counterexample" || r.Search != nil || r.Got == r.Want || tc.got != "" && r.Got != tc.got {
 				t.Fatalf("expected a verified mismatch, got %+v", r)
 			}
 			if tc.got == cycleResult && (r.Cycle == nil || r.Cycle.Period <= 0) {

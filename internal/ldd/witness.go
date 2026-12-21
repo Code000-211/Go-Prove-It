@@ -19,8 +19,12 @@ func findWitness(impl, spec *expr, widths []int, hints [][]string) (inputs []str
 const maxDiagnosticOps = 16384
 
 type diagnostic struct {
-	args []*big.Int
-	left int
+	args   []*big.Int
+	left   int
+	frames []diagnosticFrame
+}
+
+type diagnosticFrame struct {
 	iter *big.Int
 	prev []*big.Int
 }
@@ -267,10 +271,12 @@ func (d *diagnostic) fold(e, condition *expr) *big.Int {
 			return nil
 		}
 	}
-	iter, prev := d.iter, d.prev
-	defer func() { d.iter, d.prev = iter, prev }()
+	frames := d.frames
+	depth := e.depth()
+	d.frames = append(frames[:depth:depth], diagnosticFrame{})
+	defer func() { d.frames = frames }()
 	for i := int64(0); i < count.Int64(); i++ {
-		d.iter, d.prev = big.NewInt(i), state
+		d.frames[depth] = diagnosticFrame{big.NewInt(i), state}
 		if condition != nil {
 			if ok := d.eval(condition); ok == nil || ok.Sign() == 0 {
 				return ok
@@ -299,9 +305,9 @@ func (d *diagnostic) eval(e *expr) *big.Int {
 	case "var":
 		return d.args[e.index]
 	case "prev":
-		return d.prev[e.index]
+		return d.frames[e.depth()].prev[e.index]
 	case "iter":
-		return d.iter
+		return d.frames[e.depth()].iter
 	case "fold":
 		return d.fold(e, nil)
 	case "allSteps":

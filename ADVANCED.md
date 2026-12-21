@@ -43,12 +43,50 @@ The generated implementation starts at `seed`. Each successor adds three to the 
 
 A loop with several accumulators uses a tuple of their values. Within a step, assignments follow Go statement order. A checked slice read adds a safety obligation at every iteration where the read executes. For a slice of unknown length the model uses an index function with a bound on each element. Repeated reads at equal indices therefore agree.
 
-The checker proposes invariants from the expectation and from common updates such as adding a constant or the loop index. Every proposed invariant has to pass its own Lean proof. Complicated dependencies may require an invariant the checker cannot infer. In that case the result can be `unproved`, even for correct Go code.
+## Automatic invariants for nested loops
+
+Give the checker an input signature and a result contract. You do not need to annotate the Go loops. The [seven examples](examples/nested/nested.go) have [contracts](examples/nested/gpi.json) without input caps. Run them from the repository root.
+
+```sh
+go run ./cmd/gpi check -spec examples/nested/gpi.json -json
+go run ./cmd/gpi lean -spec examples/nested/gpi.json > Nested.lean
+lean -DwarningAsError=true Nested.lean
+go test ./examples/nested
+```
+
+| Example | What the proof needs | Expected result |
+| --- | --- | --- |
+| `Grid` | A row adds `columns` cells. The area fits in a `uint64`. | `rows * columns` |
+| `Triangle` | Row `i` includes the diagonal and adds `i+1` cells. | `triangle(n)` |
+| `Volume` | Three inductions compose lines into layers and layers into a volume. | `x * y * z` |
+| `RowCost` | Each row starts at zero and pays a surcharge on its first ten columns. | `wrap32(rows * (columns + min(columns, 10)))` |
+| `ClippedArea` | A cell counts only when both index tests pass. | `wrap32(min(rows, height) * min(columns, width))` |
+| `RunningTotal` | The updated counter feeds the sum and both values carry into the next row. | `wrap32(triangle(rows * columns))` |
+| `RaggedSize` | The current slice element sets the inner trip count. | `wrap32(sum(widths))` |
+
+For example, consider the two updates in `RunningTotal`.
+
+```go
+for range rows {
+    for range columns {
+        number++
+        total += number
+    }
+}
+```
+
+Suppose a row starts with counter `a` and sum `b`. After `k` columns, the checker proposes a counter of `a+k` and a sum of `b+k*a+triangle(k)`, both modulo 2³². Here `triangle(k)` means `k*(k+1)/2`. Reversing the assignments would add the previous counter and change the triangular term to `triangle(k-1)`.
+
+Lean first checks the inner base case and successor step against the translated Go body for any valid starting words. The outer induction applies that result with `k = columns` and proves the row's starting words satisfy the required bounds. After all rows the sum equals the triangular number of the area, reduced modulo 2³². Empty rows and zero columns follow from the same base cases.
+
+The checker works from the inside out. It tries additive updates, sums of indices or slice elements, fixed multipliers, and simple conditional increments. It uses solved counters to infer dependent sums. For some directly returned values it can also try the contract at a shorter prefix. Each candidate is a proof obligation. A missing invariant or a solver timeout can leave a correct function `unproved`. A concrete mismatch must pass a separate Lean check before the CLI reports `counterexample`.
 
 ### Supported loops and recursion
 
-* Counted loops start at zero, compare with `<` and increment by one. The limit can be a constant, an unsigned input or `len(xs)`. Range loops can iterate over a slice or a nonnegative integer.
-* The body can update existing scalar accumulators using `=`, `+=`, `-=`, `++` or `--` and simple `if` guards. The counter and loop limit must remain stable apart from the counter's post-increment. Nested loops, `break`, `continue` and early returns in the loop are unsupported.
+* Counted loops start at zero, compare with `<` and increment by one. The limit can be a constant, an unsigned input or `len(xs)`. Range loops can iterate over a slice or a supported nonnegative integer limit.
+* Inner loops can also use an enclosing index `i`, a named unsigned slice element, an element such as `xs[i]` or a minimum such as `min(i, columns)`. The forms `j <= i`, `j < i+1` and `range i+1` include the diagonal. The enclosing index stays strictly below the maximum of its type. An inclusive comparison against an ordinary parameter can overflow the counter and is rejected.
+* Bodies support fresh scalar locals, `if` and `if/else` blocks, and scalar updates using `=`, `+=`, `-=`, `++` or `--`. Each iteration initializes its own locals. Shadowing and assignments to active indices, range values or limits are rejected. The checker also rejects `break`, `continue` and returns inside loops.
+* Go multiplication still requires a constant operand. Contracts can multiply natural expressions such as `rows * columns`. Use a wide result or specify the intended modulus explicitly. General nonlinear updates and arbitrary mutually dependent states can exceed the inference rules.
 * Scalar recursion begins with `if n == 0 { return base }` and ends with a return expression containing one direct call to `F(n-1, ...)`. The first parameter must be unsigned. Other scalar arguments must be passed through unchanged. The translator checks that the argument decreases and that the step makes only one self-call.
 * The 256-node expression limit applies to the symbolic recurrence, including the base and one step. The proof size does not grow with the number of iterations. Some additional countdown and recursive slice patterns are recognized below.
 

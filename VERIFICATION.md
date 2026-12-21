@@ -15,7 +15,7 @@ Use Linux with a C compiler, cgo, Go 1.22 or later, and the Lean version in `lea
 sh verify.sh
 ```
 
-The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json) and the [induction contracts](examples/induction/gpi.json), replays both example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
+The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json), the [induction contracts](examples/induction/gpi.json) and the [nested loop contracts](examples/nested/gpi.json). It replays all three example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
 
 | Go expression after `return` | Result |
 | --- | --- |
@@ -57,6 +57,8 @@ go test -count=1 ./internal/ldd -run 'TestLeanConstraints|TestWitnessRespectsAss
 
 The [recurrence tests](internal/ldd/recurrence_test.go) compare generated theorem text for bounds of 17 and 1,000,000. Only the domain hypothesis changes in the counting example. The suite also checks a fixed loop at the maximum `uint64` count, an incorrect update after step 17 and an overflow in both recursive and iterative doubling. Each reported counterexample requires a separate Lean theorem.
 
+The [invariant tests](internal/ldd/invariant_test.go) compare the nested interpreter with compiled Go, replay proofs for multiple loop shapes and check rejection of unstable bounds. Deliberate errors include skipping column 17, overflowing an eight-bit counter and indexing an empty slice in a loop with an unused result. A correct constant result with an unsolved inner recurrence exercises the `unproved` path.
+
 ```sh
-go test -count=1 ./internal/ldd -run TestRecurrence
+go test -count=1 ./internal/ldd -run 'TestRecurrence|TestNested|TestInferred'
 ```

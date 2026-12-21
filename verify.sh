@@ -20,6 +20,13 @@ go run ./cmd/gpi check -spec "$induction" -sha256 "$digest"
 go run ./cmd/gpi lean -spec "$induction" -sha256 "$digest" > .build/Induction.lean
 lean -DwarningAsError=true .build/Induction.lean
 
+echo 'Checking inferred invariants and replaying the nested loop proofs'
+nested=examples/nested/gpi.json
+digest=dfc7a3f4f333cf548a0ac0c4ff6d5080a283bef7dca6803c2513a38286d2eb75
+go run ./cmd/gpi check -spec "$nested" -sha256 "$digest"
+go run ./cmd/gpi lean -spec "$nested" -sha256 "$digest" > .build/Nested.lean
+lean -DwarningAsError=true .build/Nested.lean
+
 echo 'Checking the original Go file and the Lean implementation'
 go generate ./...
 go test -count=1 ./...

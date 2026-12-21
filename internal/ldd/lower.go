@@ -229,7 +229,7 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 		if a.bits == indexBits {
 			return nil, fmt.Errorf("signed int arithmetic is unsupported")
 		}
-		if op == "*" && a.op != "lit" && b.op != "lit" {
+		if info != nil && op == "*" && a.op != "lit" && b.op != "lit" {
 			return nil, fmt.Errorf("multiplication requires a constant operand")
 		}
 		if a.bits != 0 && a.bits == b.bits {

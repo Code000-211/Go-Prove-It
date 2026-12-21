@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "file": "examples/nested/nested.go",
+      "package": "nested",
+      "signature": "Grid(rows, columns uint32) uint64",
+      "expect": "rows * columns"
+    },
+    {
+      "file": "examples/nested/nested.go",
+      "package": "nested",
+      "signature": "Triangle(n uint32) uint64",
+      "expect": "triangle(n)"
+    },
+    {
+      "file": "examples/nested/nested.go",
+      "package": "nested",
+      "signature": "Volume(x, y, z uint16) uint64",
+      "expect": "x * y * z"
+    },
+    {
+      "file": "examples/nested/nested.go",
+      "package": "nested",
+      "signature": "RowCost(rows, columns uint32) uint32",
+      "expect": "wrap32(rows * (columns + min(columns, 10)))"
+    },
+    {
+      "file": "examples/nested/nested.go",
+      "package": "nested",
+      "signature": "ClippedArea(rows, columns, height, width uint32) uint32",
+      "expect": "wrap32(min(rows, height) * min(columns, width))"
+    },
+    {
+      "file": "examples/nested/nested.go",
+      "package": "nested",
+      "signature": "RunningTotal(rows, columns uint32) uint32",
+      "expect": "wrap32(triangle(rows * columns))"
+    },
+    {
+      "file": "examples/nested/nested.go",
+      "package": "nested",
+      "signature": "RaggedSize(widths []uint32) uint32",
+      "expect": "wrap32(sum(widths))"
+    }
+  ]
+}

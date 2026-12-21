@@ -8,10 +8,36 @@ import (
 	"slices"
 )
 
+// Every reference to a counter or a previous state carries the scope that
+// binds it. A nested call can therefore distinguish i from j and the state
+// at the start of the row from the state at the start of the column.
+type loopScope struct {
+	parent       *loopScope
+	depth, arity int
+	fixed        []string
+	index, value *ast.Ident
+}
+
+func (e *expr) depth() int {
+	if e.scope == nil {
+		return 0
+	}
+	return e.scope.depth
+}
+
+func (s *loopScope) protected(name string) bool {
+	for ; s != nil; s = s.parent {
+		if slices.Contains(s.fixed, name) || s.index != nil && name == s.index.Name || s.value != nil && name == s.value.Name {
+			return true
+		}
+	}
+	return false
+}
+
 type loopPlan struct {
 	index, value *ast.Ident
 	bound        *expr
-	fixed        string
+	fixed        []string
 	slice        string
 	body         []ast.Stmt
 }
@@ -19,6 +45,7 @@ type loopPlan struct {
 func (t *target) plan(stmt ast.Stmt, vars map[string]*expr) (loopPlan, error) {
 	var p loopPlan
 	var end ast.Expr
+	inclusive := false
 	switch s := stmt.(type) {
 	case *ast.ForStmt:
 		init, ok := s.Init.(*ast.AssignStmt)
@@ -32,10 +59,11 @@ func (t *target) plan(stmt ast.Stmt, vars map[string]*expr) (loopPlan, error) {
 		}
 		cond, ok := ast.Unparen(s.Cond).(*ast.BinaryExpr)
 		post, inc := s.Post.(*ast.IncDecStmt)
-		if !ok || cond.Op != token.LSS || ident(cond.X) != p.index.Name || !inc || post.Tok != token.INC || ident(post.X) != p.index.Name {
+		if !ok || (cond.Op != token.LSS && cond.Op != token.LEQ) || ident(cond.X) != p.index.Name || !inc || post.Tok != token.INC || ident(post.X) != p.index.Name {
 			return p, fmt.Errorf("expected counter < limit and counter++")
 		}
 		end, p.body = cond.Y, s.Body.List
+		inclusive = cond.Op == token.LEQ
 	case *ast.RangeStmt:
 		if s.Key != nil && s.Tok != token.DEFINE {
 			return p, fmt.Errorf("range requires fresh variables")
@@ -52,26 +80,67 @@ func (t *target) plan(stmt ast.Stmt, vars map[string]*expr) (loopPlan, error) {
 			return p, fmt.Errorf("expected fresh loop variable %s", v)
 		}
 	}
+	// An enclosing counter is strictly smaller than its type maximum.
+	// Thus j <= i and j < i+1 terminate even for a full-width outer bound.
+	// For ordinary parameters <= could wrap and run forever.
+	endpoint := end
+	if sum, ok := ast.Unparen(end).(*ast.BinaryExpr); ok && sum.Op == token.ADD && foldInt(sum.Y, "1") && !inclusive && t.info.Types[end].Value == nil {
+		endpoint = sum.X
+		inclusive = true
+	}
+	if inclusive {
+		p.fixed = []string{ident(endpoint)}
+		i := vars[p.fixed[0]]
+		if i == nil || i.op != "iter" {
+			return p, fmt.Errorf("inclusive limit requires an enclosing loop index")
+		}
+		p.bound = node("+", i.bits, i, num(1, i.bits))
+		return p, nil
+	}
 	if p.slice != "" {
 		p.bound = t.sequences[p.slice].length
-		p.fixed = p.slice
-	} else {
-		var err error
-		p.bound, err = t.lowerExpr(end, vars, t.info)
-		if err != nil {
-			return p, err
-		}
-		if p.bound.op == "lit" && p.bound.bits > 0 && t.info.Types[end].Value != nil {
-			return p, nil
-		}
-		p.fixed = ident(end)
-		if call, ok := ast.Unparen(end).(*ast.CallExpr); ok && ident(call.Fun) == "len" && len(call.Args) == 1 {
-			p.fixed = ident(call.Args[0])
-		} else if p.fixed == "" || p.bound.op != "var" || t.names[p.bound.index] != p.fixed {
-			return p, fmt.Errorf("expected a constant, unsigned parameter or slice length as loop limit")
-		}
+		return p, nil
+	}
+	var err error
+	p.bound, err = t.lowerExpr(end, vars, t.info)
+	if err != nil {
+		return p, err
+	}
+	var stable bool
+	p.fixed, stable = t.stableLimit(end, p.bound)
+	if !stable {
+		return p, fmt.Errorf("expected a constant, unsigned input, slice length or stable inner loop limit")
 	}
 	return p, nil
+}
+
+// A counted loop evaluates its condition at every step. Record all names
+// that must stay fixed for a symbolic trip count to be valid. A slice is
+// immutable in this fragment, but an index into it must also be stable.
+func (t *target) stableLimit(end ast.Expr, bound *expr) ([]string, bool) {
+	if bound.op == "lit" && bound.bits > 0 && t.info.Types[end].Value != nil {
+		return nil, true
+	}
+	switch x := ast.Unparen(end).(type) {
+	case *ast.Ident:
+		input := bound.op == "var" && t.names[bound.index] == x.Name
+		enclosing := t.scope != nil && (bound.op == "iter" || bound.op == "read")
+		return []string{x.Name}, input || enclosing
+	case *ast.IndexExpr:
+		if t.scope != nil && bound.op == "read" && bound.args[0].op == "iter" {
+			return []string{ident(x.Index)}, true
+		}
+	case *ast.CallExpr:
+		if ident(x.Fun) == "len" {
+			return nil, true
+		}
+		if t.scope != nil && bound.op == "min" {
+			a, left := t.stableLimit(x.Args[0], bound.args[0])
+			b, right := t.stableLimit(x.Args[1], bound.args[1])
+			return append(a, b...), left && right
+		}
+	}
+	return nil, false
 }
 
 // Only variables written by the body belong in the fold state. All other
@@ -83,8 +152,15 @@ func loopWrites(body []ast.Stmt, outer map[string]*expr) []string {
 		for _, stmt := range stmts {
 			var name string
 			switch a := stmt.(type) {
+			case *ast.ForStmt:
+				collect(a.Body.List)
+			case *ast.RangeStmt:
+				collect(a.Body.List)
 			case *ast.IfStmt:
 				collect(a.Body.List)
+				if other, ok := a.Else.(*ast.BlockStmt); ok {
+					collect(other.List)
+				}
 			case *ast.IncDecStmt:
 				name = ident(a.X)
 			case *ast.AssignStmt:
@@ -110,13 +186,19 @@ func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
 	// Lower one symbolic step. The previous state is read simultaneously,
 	// then assignments update the step environment in Go statement order.
 	names := loopWrites(p.body, vars)
+	scope := &loopScope{parent: t.scope, arity: max(1, len(names)), fixed: p.fixed, index: p.index, value: p.value}
+	if scope.parent != nil {
+		scope.depth = scope.parent.depth + 1
+	}
+	t.scope = scope
+	defer func() { t.scope = scope.parent }()
 	env := maps.Clone(vars)
 	args := []*expr{p.bound}
 	for i, name := range names {
 		args = append(args, vars[name])
-		env[name] = &expr{op: "prev", bits: vars[name].bits, index: i}
+		env[name] = &expr{op: "prev", bits: vars[name].bits, index: i, scope: scope}
 	}
-	idx := node("iter", p.bound.bits)
+	idx := &expr{op: "iter", bits: p.bound.bits, scope: scope}
 	if p.index != nil && p.index.Name != "_" {
 		env[p.index.Name] = idx
 	}
@@ -128,7 +210,7 @@ func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
 		}
 		env[p.value.Name] = v
 	}
-	if err := t.iteration(p.body, env, vars, p.fixed, nil); err != nil {
+	if err := t.iteration(p.body, env); err != nil {
 		return err
 	}
 	for _, name := range names {
@@ -136,14 +218,14 @@ func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
 	}
 	if len(names) == 0 {
 		// Even a loop without assignments can panic while testing a guard.
-		args = append(args, zero(8), node("prev", 8))
+		args = append(args, zero(8), &expr{op: "prev", bits: 8, scope: scope})
 	}
-	first := &expr{op: "fold", bits: args[1].bits, group: len(t.folds), args: args}
+	first := &expr{op: "fold", bits: args[1].bits, group: len(t.folds), scope: scope, args: args}
 	for i, name := range names {
 		if i == 0 {
 			vars[name] = first
 		} else {
-			vars[name] = &expr{op: "fold", bits: args[i+1].bits, group: first.group, index: i, args: args}
+			vars[name] = &expr{op: "fold", bits: args[i+1].bits, group: first.group, index: i, scope: scope, args: args}
 		}
 	}
 	t.folds = append(t.folds, first)
@@ -153,31 +235,71 @@ func (t *target) loop(stmt ast.Stmt, vars map[string]*expr) error {
 	return nil
 }
 
-// Apply a guarded update immediately so later statements see the value
-// assigned earlier in this iteration. Only pre-existing scalars may change.
-func (t *target) iteration(body []ast.Stmt, env, outer map[string]*expr, fixed string, guard *expr) error {
-	lower := func(e ast.Expr) (*expr, error) {
-		if guard == nil {
-			return t.lowerExpr(e, env, t.info)
-		}
-		return t.under(guard, func() (*expr, error) { return t.lowerExpr(e, env, t.info) })
+// A branch has its own locals. Merge only the bindings that were visible
+// before the condition. Both arms are lowered with their own safety guards.
+func (t *target) loopBranch(s *ast.IfStmt, env map[string]*expr) error {
+	if s.Init != nil {
+		return fmt.Errorf("loop guards cannot declare variables")
 	}
-	for _, s := range body {
+	var other []ast.Stmt
+	if s.Else != nil {
+		b, ok := s.Else.(*ast.BlockStmt)
+		if !ok {
+			return fmt.Errorf("expected an else block")
+		}
+		other = b.List
+	}
+	cond, err := t.lowerExpr(s.Cond, env, t.info)
+	if err != nil {
+		return err
+	}
+	branch := func(body []ast.Stmt, guard *expr) (map[string]*expr, error) {
+		local := maps.Clone(env)
+		_, err := t.under(guard, func() (*expr, error) { return nil, t.iteration(body, local) })
+		return local, err
+	}
+	yes, err := branch(s.Body.List, cond)
+	if err != nil {
+		return err
+	}
+	no, err := branch(other, node("!", 0, cond))
+	if err != nil {
+		return err
+	}
+	for name, old := range env {
+		// Both arms may assign the same expression, e.g. a parameter.
+		// In that case the shared value can differ from the old binding.
+		v := yes[name]
+		if v != no[name] {
+			v = node("if", old.bits, cond, v, no[name])
+			if !withinLimit(v) {
+				return fmt.Errorf("conditional update exceeds 256 nodes")
+			}
+		}
+		env[name] = v
+	}
+	return nil
+}
+
+// Model one iteration in statement order. Locals are initialized anew on
+// every iteration and may become accumulators of a nested loop.
+func (t *target) iteration(body []ast.Stmt, env map[string]*expr) error {
+	for _, stmt := range body {
 		var name, op string
 		var rhs ast.Expr
-		switch a := s.(type) {
-		case *ast.IfStmt:
-			if a.Init != nil || a.Else != nil {
-				return fmt.Errorf("loop guards require a simple if without else")
-			}
-			cond, err := lower(a.Cond)
-			if err != nil {
+		switch a := stmt.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			if err := t.loop(stmt, env); err != nil {
 				return err
 			}
-			if guard != nil {
-				cond = node("&&", 0, guard, cond)
+			continue
+		case *ast.IfStmt:
+			if err := t.loopBranch(a, env); err != nil {
+				return err
 			}
-			if err := t.iteration(a.Body.List, env, outer, fixed, cond); err != nil {
+			continue
+		case *ast.DeclStmt:
+			if err := t.bind(stmt, env); err != nil {
 				return err
 			}
 			continue
@@ -188,11 +310,16 @@ func (t *target) iteration(body []ast.Stmt, env, outer map[string]*expr, fixed s
 				op = "-"
 			}
 		case *ast.AssignStmt:
+			if a.Tok == token.DEFINE {
+				if err := t.bind(stmt, env); err != nil {
+					return err
+				}
+				continue
+			}
 			if len(a.Lhs) != 1 || len(a.Rhs) != 1 {
 				return fmt.Errorf("expected a single accumulator update")
 			}
-			name = ident(a.Lhs[0])
-			rhs = a.Rhs[0]
+			name, rhs = ident(a.Lhs[0]), a.Rhs[0]
 			switch a.Tok {
 			case token.ASSIGN:
 				op = "="
@@ -204,32 +331,21 @@ func (t *target) iteration(body []ast.Stmt, env, outer map[string]*expr, fixed s
 				return fmt.Errorf("unsupported loop assignment %s", a.Tok)
 			}
 		default:
-			return fmt.Errorf("unsupported loop statement %T", s)
-		}
-		if outer[name] == nil || name == fixed {
-			return fmt.Errorf("expected writable scalar accumulator, got %q", name)
+			return fmt.Errorf("unsupported loop statement %T", stmt)
 		}
 		old := env[name]
+		if old == nil || t.scope.protected(name) {
+			return fmt.Errorf("expected writable scalar accumulator, got %q", name)
+		}
 		v := num(1, old.bits)
 		if rhs != nil {
 			var err error
-			v, err = lower(rhs)
+			v, err = t.lowerExpr(rhs, env, t.info)
 			if err != nil {
 				return err
 			}
 		}
-		// Addition/subtraction of a guarded delta keeps common sums linear.
-		if op == "=" && (v.op == "+" || v.op == "-") && v.args[0] == old {
-			op, v = v.op, v.args[1]
-		}
-		if op == "=" {
-			if guard != nil {
-				v = node("if", old.bits, guard, v, old)
-			}
-		} else {
-			if guard != nil {
-				v = node("if", old.bits, guard, v, zero(old.bits))
-			}
+		if op != "=" {
 			v = node(op, old.bits, old, v)
 		}
 		if !withinLimit(v) {

@@ -19,17 +19,20 @@ func (r leanModel) term(e *expr) string {
 	case "prefix":
 		return "_k"
 	case "iter":
-		return "_i"
+		return counter(e.depth())
 	case "prev":
-		return projection(r.previous, r.arity, e)
+		arity := 1
+		if e.scope != nil {
+			arity = e.scope.arity
+		}
+		return projection(r.previous[e.depth()], arity, e)
 	case "fold":
 		return projection(r.call(e, r.term(e.args[0])), (len(e.args)-1)/2, e)
 	case "allSteps":
 		f := e.args[0]
 		n := r.term(f.args[0])
-		r.previous = r.call(f, "_i")
-		r.arity = (len(f.args) - 1) / 2
-		return fmt.Sprintf("(∀ _i : Nat, _i < %s → %s)", n, r.term(e.args[1]))
+		i := counter(f.depth())
+		return fmt.Sprintf("(∀ %s : Nat, %s < %s → %s)", i, i, n, r.step(f).term(e.args[1]))
 	case "read":
 		x := fmt.Sprintf("(_xs%d %s)", e.index, r.term(e.args[0]))
 		if e.bits == 0 {

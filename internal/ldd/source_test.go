@@ -59,7 +59,7 @@ func TestFragment(t *testing.T) {
 		}
 	}
 	write("package p\nfunc F(n uint8) uint8 { return (n + 1) - 1 }")
-	for _, bad := range []string{"", "n < 5", "n // unchecked", "n + mystery", "n * n", "bad(n)", "n; sorry"} {
+	for _, bad := range []string{"", "n < 5", "n // unchecked", "n + mystery", "n * true", "bad(n)", "n; sorry"} {
 		contract.Expect = bad
 		if _, err := prepare(contract); err == nil {
 			t.Errorf("accepted %q", bad)

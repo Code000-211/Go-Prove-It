@@ -4,9 +4,10 @@ package ldd
 type expr struct {
 	op    string
 	bits  int
-	value string // decimal literal or Boolean
-	index int    // variable, state projection, slice input, or wrap width
-	group int    // recurrence shared by projections of the same state
+	value string     // decimal literal or Boolean
+	index int        // variable, state projection, slice input, or wrap width
+	group int        // recurrence shared by projections of the same state
+	scope *loopScope // lexical home of a fold, index or previous state
 	args  []*expr
 }
 

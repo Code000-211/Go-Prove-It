@@ -11,15 +11,15 @@ import (
 type leanModel struct {
 	prefix, parameters, inputs string
 	sequences                  []*sequence
-	previous                   string
+	previous                   []string
+	candidates                 [][]*expr
 	local                      bool
-	arity                      int
 	replace                    bool
 	count                      int
 }
 
 func (t *target) model(prefix string) leanModel {
-	r := leanModel{prefix: prefix, sequences: t.orderedSequences()}
+	r := leanModel{prefix: prefix, sequences: t.orderedSequences(), candidates: inferInvariants(t.folds)}
 	for i := range t.names {
 		r.parameters += fmt.Sprintf(" (_x%d : Nat)", i)
 		r.inputs += fmt.Sprintf(" x%d", i)
@@ -32,8 +32,36 @@ func (t *target) model(prefix string) leanModel {
 	return r
 }
 
-func (r leanModel) name(f *expr) string           { return fmt.Sprintf("%s_run%d", r.prefix, f.group) }
-func (r leanModel) call(f *expr, n string) string { return "(" + r.name(f) + r.inputs + " " + n + ")" }
+func (r leanModel) name(f *expr) string { return fmt.Sprintf("%s_run%d", r.prefix, f.group) }
+func counter(d int) string              { return fmt.Sprintf("_i%d", d) }
+func stateType(n int) string            { return strings.Repeat("Nat × ", n-1) + "Nat" }
+
+// Lambda-lift the enclosing loop counters and states. Inner definitions
+// are independent of any particular invocation, including the first one.
+func (r leanModel) context(f *expr) (leanModel, string) {
+	r.previous = make([]string, f.depth())
+	var args string
+	for s := f.scope; s != nil && s.parent != nil; s = s.parent {
+		d := s.parent.depth
+		r.previous[d] = fmt.Sprintf("_s%d", d)
+		args = fmt.Sprintf(" (%s : Nat) (%s : %s)", counter(d), r.previous[d], stateType(s.parent.arity)) + args
+	}
+	return r, args
+}
+
+func (r leanModel) call(f *expr, n string) string {
+	args := r.inputs
+	for d, prev := range r.previous[:f.depth()] {
+		args += " " + counter(d) + " " + prev
+	}
+	return "(" + r.name(f) + args + " " + n + ")"
+}
+
+func (r leanModel) step(f *expr) leanModel {
+	d := f.depth()
+	r.previous = append(r.previous[:d:d], r.call(f, counter(d)))
+	return r
+}
 
 func projection(state string, n int, e *expr) string {
 	if n > 1 {
@@ -87,25 +115,18 @@ func (r leanModel) definitions(out *strings.Builder, t *target) {
 	// accumulator. Keep the public theorem and diagnostic names unchanged.
 	r.local = true
 	r.inputs = strings.ReplaceAll(r.inputs, " x", " _x")
-	if containsOp(t.spec, "sum") {
+	if r.uses(t, "sum") {
 		fmt.Fprintf(out, "def %s_sum (xs : Nat → Nat) : Nat → Nat\n  | 0 => 0\n  | i + 1 => %s_sum xs i + xs i\n\n", r.prefix, r.prefix)
 	}
-	if t.needsTriangle() {
-		out.WriteString(strings.ReplaceAll(triangleStep, "gpiINDEX", r.prefix))
-		fmt.Fprintf(out, `
-theorem %s_prev (k : Nat) :
-    k * (k + 1) / 2 = (k - 1) * (k - 1 + 1) / 2 + k := by
-  cases k with
-  | zero => rfl
-  | succ j => exact %s_step j
-
-`, r.prefix, r.prefix)
+	if len(t.folds) > 0 {
+		r.lemmas(out, t)
 	}
 	for _, f := range t.folds {
 		n := (len(f.args) - 1) / 2
-		r.previous, r.arity = r.call(f, "_i"), n
-		fmt.Fprintf(out, "def %s%s : Nat → %sNat\n", r.name(f), r.parameters, strings.Repeat("Nat × ", n-1))
-		fmt.Fprintf(out, "  | 0 => %s\n  | _i + 1 => %s\n\n", r.state(f.args[1:n+1]), r.state(f.args[n+1:]))
+		inner, binders := r.context(f)
+		step := inner.step(f)
+		fmt.Fprintf(out, "def %s%s%s : Nat → %s\n", r.name(f), r.parameters, binders, stateType(n))
+		fmt.Fprintf(out, "  | 0 => %s\n  | %s + 1 => %s\n\n", inner.state(f.args[1:n+1]), counter(f.depth()), step.state(f.args[n+1:]))
 	}
 }
 
@@ -122,7 +143,7 @@ func (f *expr) progress(index int, k *expr) *expr {
 	if inc.op == "prev" {
 		old, inc = inc, old
 	}
-	if old.op != "prev" || old.index != index {
+	if old.op != "prev" || old.index != index || old.depth() != f.depth() {
 		return nil
 	}
 	var amount *expr
@@ -130,6 +151,9 @@ func (f *expr) progress(index int, k *expr) *expr {
 	case "lit":
 		amount = node("*", -1, inc, k)
 	case "iter":
+		if inc.depth() != f.depth() {
+			return nil
+		}
 		amount = node("triangle", -1, node("-", -1, k, num(1, -1)))
 	default:
 		return nil
@@ -137,16 +161,13 @@ func (f *expr) progress(index int, k *expr) *expr {
 	return &expr{op: "wrap", index: step.bits, bits: step.bits, args: []*expr{node("+", -1, f.args[1+index], amount)}}
 }
 
-func (t *target) needsTriangle() bool {
-	if len(t.folds) == 0 {
-		return false
-	}
-	if containsOp(t.spec, "triangle") {
+func (r leanModel) uses(t *target, op string) bool {
+	if containsOp(t.spec, op) {
 		return true
 	}
-	for _, f := range t.folds {
-		for i := 0; i < (len(f.args)-1)/2; i++ {
-			if p := f.progress(i, node("prefix", -1)); p != nil && containsOp(p, "triangle") {
+	for _, state := range r.candidates {
+		for _, v := range state {
+			if v != nil && containsOp(v, op) {
 				return true
 			}
 		}
@@ -154,36 +175,22 @@ func (t *target) needsTriangle() bool {
 	return false
 }
 
-// Propose an invariant for each state component. For a directly returned
-// recurrence, specialize the contract to a prefix. A fixed traversal or an
-// intermediate accumulator may instead need a closed form. None of these
-// candidates enter the theorem as assumptions.
-func (r leanModel) candidates(t *target, f *expr) string {
+// Candidate equalities are goals in Lean, never hypotheses. When no
+// additive summary fits, try the contract specialized to a prefix for
+// the returned scalar and the unchanged initial value for other state.
+func (r leanModel) invariant(t *target, f *expr) string {
 	count := f.args[0]
 	n := (len(f.args) - 1) / 2
 	terms := make([]string, n)
 	for i, base := range f.args[1 : n+1] {
-		step := f.args[n+1+i]
-		if p := f.progress(i, node("prefix", -1)); p != nil {
-			terms[i] = r.term(p)
-			continue
-		}
-		if count.op == "var" && t.impl.op == "fold" && t.impl.group == f.group && t.impl.index == i {
+		if p := r.candidates[f.group][i]; p != nil {
+			terms[i] = encodeState(r.term(p), base.bits)
+		} else if count.op == "var" && t.impl.op == "fold" && t.impl.group == f.group && t.impl.index == i {
 			prefix := r
 			prefix.count, prefix.replace = count.index, true
 			terms[i] = encodeState(prefix.term(t.spec), base.bits)
-			continue
-		}
-		start := r.term(base)
-		terms[i] = encodeState(start, base.bits)
-		if step.op == "+" {
-			a, b := step.args[0], step.args[1]
-			if b.op == "prev" {
-				a, b = b, a
-			}
-			if a.op == "prev" && a.index == i && !containsOp(b, "iter") && !containsOp(b, "prev") {
-				terms[i] = fmt.Sprintf("((%s + %s * _k) %% (2 ^ %d))", start, r.term(b), base.bits)
-			}
+		} else {
+			terms[i] = encodeState(r.term(base), base.bits)
 		}
 	}
 	return tuple(terms)
@@ -194,53 +201,144 @@ func (t *target) upper(count *expr) string {
 		return count.value
 	}
 	name := t.names[count.index]
-	if count.bits == indexBits && strings.HasPrefix(name, "len(") {
+	if strings.HasPrefix(name, "len(") {
 		name = name[4 : len(name)-1]
 	}
 	m, ok := t.contract.Max[name]
 	if !ok {
-		m = uint64(1)<<count.bits - 1
+		m = uint64(1)<<t.widths[count.index] - 1
 	}
 	return fmt.Sprint(m)
 }
 
+// A rectangular traversal may fit in the result word even though its
+// invariant includes a modulus. Prove product bounds from input widths
+// and reviewed maxima, starting with the innermost products.
+func (r leanModel) productFacts(out *strings.Builder, t *target) {
+	tri := r.uses(t, "triangle")
+	next := 0
+	var visit func(*expr) string
+	visit = func(e *expr) string {
+		switch e.op {
+		case "var", "lit":
+			return t.upper(e)
+		case "triangle":
+			x := e.args[0]
+			visit(x)
+			if x.op == "*" {
+				fmt.Fprintf(out, "  have _grid%d := %s_grid %s %s\n", next, r.prefix, r.term(x.args[0]), r.term(x.args[1]))
+			}
+		case "*":
+			x, y := e.args[0], e.args[1]
+			a, b := visit(x), visit(y)
+			next++
+			if tri && r.term(x) == r.term(y) {
+				fmt.Fprintf(out, "  have _square%d := %s_square %s\n", next, r.prefix, r.term(x))
+			}
+			if a != "" && b != "" {
+				limit := "(" + a + " * " + b + ")"
+				fmt.Fprintf(out, "  have _area%d : %s ≤ %s := Nat.mul_le_mul (by omega) (by omega)\n", next, r.term(e), limit)
+				return limit
+			}
+		default:
+			for _, a := range e.args {
+				visit(a)
+			}
+		}
+		return ""
+	}
+	visit(t.spec)
+}
+
 func (r leanModel) prove(out *strings.Builder, t *target) {
-	triangle := t.needsTriangle()
+	// Children precede their parents. Each inner invariant is proved once
+	// for arbitrary outer state, then instantiated inside the parent step.
 	for _, f := range t.folds {
-		name, n := r.name(f), r.term(f.args[0])
-		inv := r.candidates(t, f)
-		fmt.Fprintf(out, "  have inv%d (_k : Nat) (_hk : _k ≤ %s) : %s = %s := by\n", f.group, n, r.call(f, "_k"), inv)
-		out.WriteString("    induction _k with\n")
-		fmt.Fprintf(out, "    | zero =>\n      rw [%s]\n", name)
-		if strings.Contains(inv, "_sum ") {
-			fmt.Fprintf(out, "      try rw [%s_sum]\n", r.prefix)
-		}
-		out.WriteString("      all_goals first | omega | grind +verbose\n")
-		out.WriteString("    | succ k ih =>\n")
-		fmt.Fprintf(out, "      rw [%s]\n", name)
-		if containsOpInSteps(f, "prev") {
-			out.WriteString("      try rw [ih (by omega)]\n")
-		}
-		if strings.Contains(inv, "_sum ") {
-			fmt.Fprintf(out, "      try rw [%s_sum]\n", r.prefix)
-		}
-		if triangle {
-			fmt.Fprintf(out, "      have _next := %s_step k\n      have _prior := %s_prev k\n", r.prefix, r.prefix)
-			maxValue := t.upper(f.args[0])
-			fmt.Fprintf(out, "      have _product : k * (k + 1) ≤ %s * %s := Nat.mul_le_mul (by omega) (by omega)\n", maxValue, maxValue)
-		}
-		out.WriteString("      all_goals first | omega | grind +verbose\n")
-		if triangle {
-			m := t.upper(f.args[0])
-			fmt.Fprintf(out, "  have _prior%d := %s_prev %s\n", f.group, r.prefix, n)
-			fmt.Fprintf(out, "  have _total%d : %s * (%s + 1) ≤ %s * (%s + 1) := Nat.mul_le_mul (by omega) (by omega)\n", f.group, n, n, m, m)
-		}
-		fmt.Fprintf(out, "  have _end%d := inv%d %s (Nat.le_refl _)\n", f.group, f.group, n)
+		inner, binders := r.context(f)
+		inner.proveFold(out, t, f, binders)
+	}
+	if len(t.folds) > 0 && containsOp(t.spec, "*") {
+		r.productFacts(out, t)
 	}
 	for i := len(t.folds) - 1; i >= 0; i-- {
-		fmt.Fprintf(out, "  all_goals try rw [_end%d]\n", i)
+		if t.folds[i].depth() == 0 {
+			fmt.Fprintf(out, "  all_goals try rw [_end%d]\n", i)
+		}
 	}
-	out.WriteString("  all_goals first | omega | grind +verbose\n")
+	if containsOp(t.spec, "if") && len(t.folds) > 0 {
+		out.WriteString("  all_goals first | omega | (split <;> grind +verbose) | grind +verbose\n")
+	} else {
+		out.WriteString("  all_goals first | omega | grind +verbose\n")
+	}
+}
+
+func (r leanModel) proveFold(out *strings.Builder, t *target, f *expr, binders string) {
+	inv := r.invariant(t, f)
+	name, n := r.name(f), r.term(f.args[0])
+	hypotheses := " (_hk : _k ≤ " + n + ")"
+	if f.depth() > 0 {
+		// Inner summaries hold for any number of steps. Starting words
+		// must fit their types. Rewriting generates those obligations at
+		// every call site, after the enclosing induction hypothesis.
+		hypotheses = ""
+		for i, base := range f.args[1 : (len(f.args)+1)/2] {
+			if base.bits > 0 && base.op != "lit" && r.candidates[f.group][i] != nil {
+				hypotheses += fmt.Sprintf(" (_start%d : %s < 2 ^ %d)", i, r.term(base), base.bits)
+			}
+		}
+	}
+	fmt.Fprintf(out, "  have inv%d%s (_k : Nat)%s : %s = %s := by\n", f.group, binders, hypotheses, r.call(f, "_k"), inv)
+	out.WriteString("    induction _k with\n")
+	fmt.Fprintf(out, "    | zero =>\n      rw [%s]\n", name)
+	if strings.Contains(inv, "_sum ") {
+		fmt.Fprintf(out, "      all_goals try rw [%s_sum]\n", r.prefix)
+	}
+	out.WriteString("      all_goals first | omega | grind +verbose\n")
+	out.WriteString("    | succ k ih =>\n")
+	fmt.Fprintf(out, "      rw [%s]\n", name)
+	if containsOpInSteps(f, "prev") {
+		if f.depth() == 0 {
+			out.WriteString("      all_goals try rw [ih (by omega)]\n")
+		} else {
+			out.WriteString("      all_goals try rw [ih]\n")
+		}
+	}
+	for j := f.group - 1; j >= 0; j-- {
+		child := t.folds[j]
+		if child.scope != nil && child.scope.parent == f.scope {
+			fmt.Fprintf(out, "      all_goals try rw [inv%d]\n", child.group)
+		}
+	}
+	if strings.Contains(inv, "_sum ") {
+		fmt.Fprintf(out, "      all_goals try rw [%s_sum]\n", r.prefix)
+	}
+	tri := r.uses(t, "triangle")
+	if tri {
+		fmt.Fprintf(out, "      all_goals have _next := %s_step k\n      all_goals have _prior := %s_prev k\n", r.prefix, r.prefix)
+		if f.depth() == 0 {
+			m := t.upper(f.args[0])
+			fmt.Fprintf(out, "      all_goals have _product : k * (k + 1) ≤ %s * %s := Nat.mul_le_mul (by omega) (by omega)\n", m, m)
+		}
+	}
+	if strings.Contains(inv, "(min ") {
+		fmt.Fprintf(out, "      all_goals try rw [%s_clip k]\n", r.prefix)
+		if tri {
+			fmt.Fprintf(out, "      all_goals try rw [%s_cap k]\n", r.prefix)
+		}
+	}
+	if tri && containsOp(t.spec, "*") {
+		r.normalizeProducts(out, f)
+	}
+	out.WriteString("      all_goals first | omega | grind +verbose\n")
+	if f.depth() > 0 {
+		return
+	}
+	if tri {
+		m := t.upper(f.args[0])
+		fmt.Fprintf(out, "  have _prior%d := %s_prev %s\n", f.group, r.prefix, n)
+		fmt.Fprintf(out, "  have _total%d : %s * (%s + 1) ≤ %s * (%s + 1) := Nat.mul_le_mul (by omega) (by omega)\n", f.group, n, n, m, m)
+	}
+	fmt.Fprintf(out, "  have _end%d := inv%d %s (Nat.le_refl _)\n", f.group, f.group, n)
 }
 
 func containsOpInSteps(f *expr, op string) bool {

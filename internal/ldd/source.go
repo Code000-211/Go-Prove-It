@@ -49,6 +49,7 @@ type target struct {
 	safety, specSafety []*expr
 	induction          string
 	folds              []*expr
+	scope              *loopScope
 	indexed            bool
 	recursive          *expr
 	forked             bool

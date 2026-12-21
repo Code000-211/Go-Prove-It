@@ -1,0 +1,10 @@
+/.build/
+/zz_lean.c
+/zz_lean.go
+/demo
+*.test
+*.prof
+/coverage.out
+.env
+.env.*
+.DS_Store

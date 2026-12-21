@@ -1,0 +1,96 @@
+# Go Prove It
+
+Call Lean 4 from Go and see how a proof can catch a bug in handwritten Go code.
+
+This experimental project has two parts. A generator turns exported Lean functions into typed Go wrappers. A separate verifier reads a small Go range check and proves that it agrees with the Lean implementation for every possible input.
+
+## Try it
+
+Use Linux with Go 1.22 or newer, GCC, cgo enabled and [Elan](https://lean-lang.org/install/). The [toolchain file](lean-toolchain) selects Lean 4.37.1. The tested platform is Linux/amd64 with Go 1.26.12.
+
+Clone the repository and run
+
+```sh
+git clone https://github.com/Code000-211/Go-Prove-It.git
+cd Go-Prove-It
+go generate ./...
+go run ./cmd/demo
+```
+
+`go generate ./...` checks the proofs and builds the bindings. Run it again after changing the Lean sources, the Go range check or the toolchain. Go does not automatically run generators during a build.
+
+## Why prove a range check?
+
+A buffer has 100 bytes. A caller requests four bytes at offset `MaxUint64 - 1`. The usual check `offset + count <= size` accepts this request because the sum wraps to 2.
+
+The [Go implementation](bounds/bounds.go) checks the offset before subtracting.
+
+```go
+func InBounds(offset, count, size uint64) bool {
+	return offset <= size && count <= size-offset
+}
+```
+
+Run the experiment with
+
+```sh
+sh verify.sh
+```
+
+Lean proves the original and a second correct implementation. The script then removes the overflow guard in a temporary copy. Lean proves a counterexample and Go runs the faulty code on that input. A passing run ends with the faulty version returning true and the Lean version returning false.
+
+The [verification guide](VERIFICATION.md) describes the small Go grammar, the arithmetic model, and the trust boundary. The proof covers this function under that model. Other Go code, the compilers and the cgo interface remain outside the proof.
+
+## Use the bridge
+
+The [demo](cmd/demo/main.go) calls both implementations.
+
+```go
+package main
+
+import (
+	"fmt"
+
+	lean "github.com/Code000-211/Go-Prove-It"
+	"github.com/Code000-211/Go-Prove-It/bounds"
+)
+
+func main() {
+	fmt.Println(lean.Remaining(100, 70))      // 30
+	fmt.Println(lean.Take("Go🐹 and Lean", 3)) // Go🐹
+	fmt.Println(lean.InBounds(70, 30, 100))   // true via cgo
+	fmt.Println(bounds.InBounds(70, 30, 100)) // true in native Go
+}
+```
+
+The `bounds` subpackage builds independently with cgo disabled. The root package needs locally generated files. For use in another Go module, generate the bindings in a local checkout, import the package as above and run these commands from the consuming module with the checkout path adjusted as needed.
+
+```sh
+go mod edit -require=github.com/Code000-211/Go-Prove-It@v0.0.0 -replace=github.com/Code000-211/Go-Prove-It=../Go-Prove-It
+go mod tidy
+```
+
+## Export another Lean function
+
+Add a definition before `end LeanGo` in [LeanGo.lean](LeanGo.lean).
+
+```lean
+@[export lg_IsEven]
+def isEven (n : UInt64) : Bool := n % 2 == 0
+```
+
+Run `go generate ./...` and call `lean.IsEven(42)`. Start the Go name after `lg_` with a capital letter. Use valid Go parameter names. Adding an export creates a binding. Write a theorem separately for each property you want to prove.
+
+| Lean | Go |
+| --- | --- |
+| `Bool` | `bool` |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | `uint8`, `uint16`, `uint32`, `uint64` |
+| `String` | `string` |
+
+The [generator](internal/Generate.lean) handles pure functions with one or more arguments and one result. Strings are copied, embedded NUL bytes survive, and invalid UTF-8 is replaced. `Take` counts Unicode code points. The runtime serializes calls on one OS thread. For small operations, consider batching work inside Lean.
+
+## Project information
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Verification](VERIFICATION.md)
+
+Go Prove It is licensed under the [GNU General Public License version 3 only](LICENSE) (GPL-3.0-only). Third-party toolchains and libraries retain their own licenses. Review their redistribution requirements before shipping linked binaries.

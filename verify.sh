@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+
+echo 'Checking the original Go file and the Lean implementation'
+go generate ./...
+go test -count=1 ./...
+
+# Exercise the identical proof on two temporary Go implementations.
+# The path used by include_str is relative to the copy of GoSource.lean.
+check_variant() {
+    dir=".build/$1"
+    mkdir -p "$dir/bounds" "$dir/proof"
+    cp proof/GoSource.lean "$dir/proof/"
+    awk -v expr="$2" '/^\treturn / { $0 = "\treturn " expr } { print }' \
+        bounds/bounds.go > "$dir/bounds/bounds.go"
+    export LEAN_PATH="$PWD/$dir:$PWD/.build"
+    lean -DwarningAsError=true -R "$dir/proof" -o "$dir/GoSource.olean" "$dir/proof/GoSource.lean"
+}
+
+echo 'Checking the alternative Go implementation with guarded addition'
+check_variant guarded 'offset <= offset+count && offset+count <= size'
+lean -DwarningAsError=true proof/Correct.lean
+
+echo 'Checking what happens when the overflow guard is removed'
+check_variant unchecked 'offset+count <= size'
+if lean -DwarningAsError=true proof/Correct.lean > "$dir/rejection.log" 2>&1; then
+    echo 'Unexpectedly accepted the faulty function' >&2
+    exit 1
+fi
+# A build failure by itself is insufficient evidence of an arithmetic bug.
+if ! grep -Fq 'omega could not prove the goal' "$dir/rejection.log"; then
+    cat "$dir/rejection.log" >&2
+    exit 1
+fi
+echo 'Lean rejected the unchecked addition. Proving and running a counterexample'
+lean -DwarningAsError=true proof/testdata/Counterexample.lean
+cp proof/testdata/witness_test.go "$dir/bounds/"
+go test -v -count=1 "./$dir/bounds"

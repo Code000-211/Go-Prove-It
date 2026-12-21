@@ -44,8 +44,9 @@ func (s synthesis) product(step, start, k *expr, i int) *expr {
 }
 
 // Coefficients in the current index. Other inputs, including outer
-// indices, act as constants. Keep products through degree three.
-type polynomial [4]*expr
+// indices, act as constants. Grow the coefficient list with the expression
+// rather than fixing the maximum degree.
+type polynomial []*expr
 
 func (s synthesis) polynomial(e *expr) (polynomial, bool) {
 	e = s.unwrap(e)
@@ -66,11 +67,12 @@ func (s synthesis) polynomial(e *expr) (polynomial, bool) {
 	if !ok {
 		return polynomial{}, false
 	}
-	var out polynomial
+	size := len(a) + len(b) - 1
+	if e.op == "+" {
+		size = max(len(a), len(b))
+	}
+	out := make(polynomial, size)
 	add := func(i int, x *expr) bool {
-		if i >= len(out) {
-			return false
-		}
 		if out[i] != nil {
 			x = plus(out[i], x)
 		}
@@ -80,12 +82,17 @@ func (s synthesis) polynomial(e *expr) (polynomial, bool) {
 		out[i] = x
 		return true
 	}
-	for i, x := range a {
-		if e.op == "+" {
-			if x != nil && !add(i, x) || b[i] != nil && !add(i, b[i]) {
-				return polynomial{}, false
+	if e.op == "+" {
+		copy(out, a)
+		for j, y := range b {
+			if y != nil && !add(j, y) {
+				return nil, false
 			}
-		} else if x != nil {
+		}
+		return out, true
+	}
+	for i, x := range a {
+		if x != nil {
 			for j, y := range b {
 				if y != nil && !add(i+j, times(x, y)) {
 					return polynomial{}, false
@@ -107,6 +114,9 @@ func (s synthesis) productSum(e, k *expr) *expr {
 	if a.op == "*" && s.successor(a.args[0]) && s.successor(a.args[1]) && s.successor(b) {
 		return node("sumCubes", -1, k)
 	}
+	if d := s.successorPower(e); d > 3 {
+		return node("sumPowers", -1, k, num(uint64(d), -1))
+	}
 	p, ok := s.polynomial(e)
 	if !ok {
 		return nil
@@ -116,7 +126,13 @@ func (s synthesis) productSum(e, k *expr) *expr {
 	sum := zero(-1)
 	for i, coeff := range p {
 		if coeff != nil {
-			sum = plus(sum, times(coeff, totals[i]))
+			var total *expr
+			if i < len(totals) {
+				total = totals[i]
+			} else {
+				total = node("sumPowers", -1, last, num(uint64(i), -1))
+			}
+			sum = plus(sum, times(coeff, total))
 		}
 	}
 	return sum
@@ -144,3 +160,33 @@ func (s synthesis) stride(x *expr) *expr {
 	}
 	return nil
 }
+
+// A product of arbitrarily many one-based indices needs just one term.
+func (s synthesis) successorPower(e *expr) int {
+	if s.successor(e) {
+		return 1
+	}
+	x := s.unwrap(e)
+	if x.op == "*" && (x.bits == s.width || x.bits == -1) {
+		a, b := s.successorPower(x.args[0]), s.successorPower(x.args[1])
+		if a > 0 && b > 0 {
+			return a + b
+		}
+	}
+	return 0
+}
+
+const powerSumProof = `
+def GPI_powers (d : Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 => GPI_powers d k + (k+1)^d
+
+theorem GPI_powerPrev (k d : Nat) (hd : 0 < d) :
+    GPI_powers d (k+1-1) = GPI_powers d (k-1) + k^d := by
+  cases k with
+  | zero =>
+    rw [Nat.zero_pow hd]
+    all_goals rfl
+  | succ k => simp only [Nat.add_sub_cancel, GPI_powers]
+
+`

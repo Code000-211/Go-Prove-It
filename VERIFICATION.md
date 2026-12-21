@@ -15,7 +15,7 @@ Use Linux with a C compiler, cgo, Go 1.22 or later, and the Lean version in `lea
 sh verify.sh
 ```
 
-The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json), the [induction contracts](examples/induction/gpi.json), the [nested loop contracts](examples/nested/gpi.json) and the [loop exit contracts](examples/control/gpi.json). It replays all four example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
+The script checks [gpi.json](gpi.json), the [advanced contracts](examples/advanced/gpi.json), the [induction contracts](examples/induction/gpi.json), the [nested loop contracts](examples/nested/gpi.json), the [loop exit contracts](examples/control/gpi.json) and the [control flow contracts](examples/flow/gpi.json). It replays all five example proof files, generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
 
 | Go expression after `return` | Result |
 | --- | --- |
@@ -64,3 +64,5 @@ The [control flow tests](internal/ldd/control_test.go) compare 252 executions of
 ```sh
 go test -count=1 ./internal/ldd -run 'TestRecurrence|TestNested|TestInferred|TestControl'
 ```
+
+The [general control flow tests](internal/ldd/flow_test.go) compare 252 combinations of nested jumps and a backward `goto` with compiled Go. The proof tests cover successful termination, incorrect invariants and measures, unsafe reads, division by zero, an incorrect reference recurrence, and cycles with periods of one and 256 transitions. A diagnostic cutoff cannot establish a cycle. The [flow examples](examples/flow/flow_test.go) also compare fifth powers and repeated squaring with Go's `math/big` arithmetic.

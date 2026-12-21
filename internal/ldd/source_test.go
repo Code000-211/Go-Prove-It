@@ -32,7 +32,8 @@ func TestFragment(t *testing.T) {
 		{"if n >= 9 { return 8 } else if n < 1 { return 1 } else { return n }", true},
 		{"a := n + 1; return a - 1", true},
 		{"panic(0); return n", false},
-		{"for { }; return n", false},
+		{"for { }; return n", true}, // translated, then refuted by a checked cycle
+		{"for { panic(0) }; return n", false},
 		{"n++; return n", false},
 		{"return n / 2", true},
 		{"return n / n", false},

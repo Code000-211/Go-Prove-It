@@ -24,7 +24,9 @@ const usage = `Usage:
 
 Run from the project root. Only proved contracts pass. Run go test separately.
 An optional "max" object sets inclusive limits on unsigned inputs or slice lengths.
-For example, "max": {"items": 8} restricts the proof to that input domain.`
+For example, "max": {"items": 8} restricts the proof to that input domain.
+Optional "loops" entries propose invariants and decreasing measures for Lean.
+A "recurrence" defines independent base and step expressions for term(n, i).`
 
 type report struct {
 	Digest  string       `json:"spec_sha256,omitempty"`
@@ -43,6 +45,9 @@ func printResult(w io.Writer, r ldd.Result) {
 	}
 	if r.Detail != "" {
 		fmt.Fprintln(w, " ", r.Detail)
+	}
+	if r.Cycle != nil {
+		fmt.Fprintf(w, "  repeated state after %d transitions, period %d\n", r.Cycle.Start, r.Cycle.Period)
 	}
 	if r.Got != "" {
 		fmt.Fprintf(w, "  inputs %v, got %s, expected %s\n", r.Inputs, r.Got, r.Want)

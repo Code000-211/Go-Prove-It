@@ -135,6 +135,10 @@ func (r leanModel) definitions(out *strings.Builder, t *target) {
 	if r.uses(t, "sum") {
 		fmt.Fprintf(out, "def %s_sum (xs : Nat → Nat) : Nat → Nat\n  | 0 => 0\n  | i + 1 => %s_sum xs i + xs i\n\n", r.prefix, r.prefix)
 	}
+	if r.uses(t, "sumPowers") {
+		out.WriteString(strings.ReplaceAll(powerSumProof, "GPI", r.prefix))
+	}
+	r.defineSeries(out, t.series)
 	if len(t.folds) > 0 {
 		r.lemmas(out, t)
 	}
@@ -179,6 +183,27 @@ func (f *expr) progress(index int, k *expr) *expr {
 }
 
 func (r leanModel) uses(t *target, op string) bool {
+	if t.series != nil {
+		for _, list := range [][]*expr{t.series.base, t.series.step} {
+			for _, v := range list {
+				if containsOp(v, op) {
+					return true
+				}
+			}
+		}
+	}
+	if t.flow != nil {
+		for _, h := range t.flow.heads {
+			for _, v := range h.invariant {
+				if containsOp(v, op) {
+					return true
+				}
+			}
+			if h.measure != nil && containsOp(h.measure, op) {
+				return true
+			}
+		}
+	}
 	if containsOp(t.spec, op) {
 		return true
 	}
@@ -322,6 +347,9 @@ func (r leanModel) proveFold(out *strings.Builder, t *target, f *expr, binders s
 	out.WriteString("    induction _k with\n")
 	fmt.Fprintf(out, "    | zero =>\n      rw [%s]\n", name)
 	r.unfoldPrefix(out, inv)
+	if r.uses(t, "sumPowers") {
+		fmt.Fprintf(out, "      all_goals try simp only [Nat.zero_sub]\n      all_goals try simp only [%s_powers]\n", r.prefix)
+	}
 	out.WriteString("      all_goals first | omega | grind +verbose\n")
 	out.WriteString("    | succ k ih =>\n")
 	fmt.Fprintf(out, "      rw [%s]\n", name)
@@ -340,6 +368,10 @@ func (r leanModel) proveFold(out *strings.Builder, t *target, f *expr, binders s
 	}
 	r.searchFacts(out, f, "k")
 	r.unfoldPrefix(out, inv)
+	if r.uses(t, "sumPowers") {
+		out.WriteString("      all_goals try simp (disch := omega) only [Nat.mod_eq_of_lt]\n      all_goals try simp only [Nat.mod_mul_mod]\n      all_goals try simp only [Nat.mul_mod_mod]\n")
+		fmt.Fprintf(out, "      all_goals try simp (disch := decide) only [%s_powerPrev]\n      all_goals try simp only [%s_powers]\n", r.prefix, r.prefix)
+	}
 	if r.uses(t, "sumSquares") {
 		fmt.Fprintf(out, "      all_goals have _sqNext := %s_squaresStep k\n      all_goals have _sqPrior := %s_squaresPrev k\n", r.prefix, r.prefix)
 	}
@@ -347,7 +379,11 @@ func (r leanModel) proveFold(out *strings.Builder, t *target, f *expr, binders s
 		fmt.Fprintf(out, "      all_goals have _cuNext := %s_cubeStep k\n      all_goals have _cuPrior := %s_cubePrev k\n", r.prefix, r.prefix)
 	}
 	if r.uses(t, "pow") {
-		out.WriteString("      all_goals try rw [Nat.pow_succ]\n")
+		out.WriteString(`      all_goals try rw [Nat.pow_succ _ k]
+      all_goals try rw [Nat.pow_mul _ (_ ^ k)]
+      all_goals try rw [Nat.pow_two (_ ^ (_ ^ k))]
+      all_goals try simp only [← Nat.mul_mod]
+`)
 	}
 	if containsOp(t.impl, "%") && containsOpInSteps(f, "%") {
 		fmt.Fprintf(out, "      all_goals have _odd := %s_oddStep k\n", r.prefix)

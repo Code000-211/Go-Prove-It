@@ -149,7 +149,7 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 			if err != nil {
 				return nil, err
 			}
-			if (x.op == "var" || x.op == "lit" || x.op == "iter" || x.op == "prev" || x.op == "read") && x.bits > 0 && x.bits <= indexBits {
+			if (x.op == "var" || x.op == "lit" || x.op == "iter" || x.op == "prev" || x.op == "read" || x.op == "slot") && x.bits > 0 && x.bits <= indexBits {
 				copy := *x
 				copy.bits = indexBits
 				return &copy, nil
@@ -157,12 +157,52 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 		}
 		if info == nil {
 			switch fn.Name {
+			case "prev", "index", "term":
+				return t.seriesCall(fn.Name, v.Args, vars)
+			case "old":
+				if t.hint != nil && len(v.Args) == 1 {
+					for i, name := range t.names {
+						if name == ident(v.Args[0]) {
+							bits := -1
+							if t.widths[i] == 0 {
+								bits = 0
+							}
+							return &expr{op: "var", index: i, bits: bits}, nil
+						}
+					}
+				}
+			case "counter":
+				if t.hint != nil && len(v.Args) == 0 && t.hint.index != nil {
+					x := *t.hint.index
+					x.bits = -1
+					return &x, nil
+				}
 			case "has":
 				if len(v.Args) == 2 {
 					_, present, err := t.mapRead(&ast.IndexExpr{X: v.Args[0], Index: v.Args[1]}, vars, nil)
 					return present, err
 				}
-			case "pow":
+			case "sumPowers":
+				if len(v.Args) == 2 {
+					count, err := t.lowerExpr(v.Args[0], vars, nil)
+					if err != nil {
+						return nil, err
+					}
+					d, err := indexLiteral(v.Args[1])
+					if err != nil || count.bits == 0 || literal(d, "0") {
+						return nil, fmt.Errorf("sumPowers requires a natural and a positive decimal degree")
+					}
+					// The three closed forms duplicate their argument in Lean.
+					// Enforce the same nesting check as the named aliases.
+					if alias := map[string]string{"1": "triangle", "2": "sumSquares", "3": "sumCubes"}[d.value]; alias != "" {
+						if containsOp(count, alias) {
+							return nil, fmt.Errorf("nested %s is unsupported", alias)
+						}
+						return node(alias, -1, count), nil
+					}
+					return node("sumPowers", -1, count, d), nil
+				}
+			case "pow", "gcd":
 				if len(v.Args) == 2 {
 					a, err := t.lowerExpr(v.Args[0], vars, nil)
 					if err != nil {
@@ -173,7 +213,7 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 						return nil, err
 					}
 					if a.bits != 0 && b.bits != 0 {
-						return node("pow", -1, a, b), nil
+						return node(fn.Name, -1, a, b), nil
 					}
 				}
 			case "triangle", "sumSquares", "sumCubes", "factorial":
@@ -266,6 +306,10 @@ func (t *target) lowerExpr(e ast.Expr, vars map[string]*expr, info *types.Info) 
 		}
 	case "/", "%":
 		if a.bits != 0 && a.bits != indexBits && b.bits == a.bits && b.op == "lit" && !literal(b, "0") {
+			return node(op, a.bits, a, b), nil
+		}
+		if t.flow != nil && info != nil && a.bits > 0 && a.bits != indexBits && b.bits == a.bits {
+			t.require(node("!=", 0, b, zero(b.bits)), false)
 			return node(op, a.bits, a, b), nil
 		}
 		return nil, fmt.Errorf("division and remainder require a positive constant divisor")

@@ -19,9 +19,13 @@ func findWitness(impl, spec *expr, widths []int, hints [][]string) (inputs []str
 const maxDiagnosticOps = 16384
 
 type diagnostic struct {
-	args   []*big.Int
-	left   int
-	frames []diagnosticFrame
+	slots, ref []*big.Int
+	index      *big.Int
+	series     *series
+	trace      traceLength
+	args       []*big.Int
+	left       int
+	frames     []diagnosticFrame
 }
 
 type diagnosticFrame struct {
@@ -59,6 +63,19 @@ func (d *diagnostic) candidate(t *target, prior string) (string, string) {
 	if prior == panicResult {
 		return "", ""
 	}
+	if t.flow != nil {
+		want := d.eval(t.spec)
+		if want == nil {
+			return "", ""
+		}
+		got, trace := d.execute(t.flow)
+		w := formatValue(want, t.result)
+		if got == "" || got == w || prior != "" && got != panicResult && got != cycleResult {
+			return "", ""
+		}
+		d.trace = trace
+		return got, w
+	}
 	safe, complete := d.holds(t.safety)
 	if !complete || safe && prior != "" {
 		return "", ""
@@ -86,12 +103,15 @@ func (t *target) findWitness(hints [][]string) (inputs []string, got, want strin
 	tried := 0
 	try := func() bool {
 		tried++
-		d := diagnostic{args: args, left: maxDiagnosticOps}
+		d := diagnostic{args: args, left: maxDiagnosticOps, series: t.series}
 		candidate, expected := d.candidate(t, got)
 		if expected == "" {
 			return false
 		}
 		got, want = candidate, expected
+		if t.flow != nil {
+			t.flow.witness = d.trace
+		}
 		inputs = make([]string, len(args))
 		for i, v := range args {
 			inputs[i] = formatValue(v, widths[i])
@@ -154,7 +174,16 @@ hintsLoop:
 		}
 	}
 	collect(t.spec)
-	collect(t.impl)
+	if t.flow != nil {
+		t.flow.expressions(collect)
+		if t.series != nil {
+			for _, x := range t.series.step {
+				collect(x)
+			}
+		}
+	} else {
+		collect(t.impl)
+	}
 	for _, checks := range [][]*expr{t.assumptions, t.specSafety, t.safety} {
 		for _, c := range checks {
 			collect(c)
@@ -309,6 +338,12 @@ func (d *diagnostic) eval(e *expr) *big.Int {
 	switch e.op {
 	case "var":
 		return d.args[e.index]
+	case "slot":
+		return d.slots[e.index]
+	case "refIndex":
+		return d.index
+	case "refValue":
+		return d.ref[e.index]
 	case "prev":
 		return d.frames[e.depth()].prev[e.index]
 	case "iter":
@@ -330,6 +365,8 @@ func (d *diagnostic) eval(e *expr) *big.Int {
 		return nil
 	}
 	switch e.op {
+	case "term":
+		return d.term(e, a)
 	case "factorial":
 		if !a.IsUint64() || a.Uint64() > 1024 {
 			return nil
@@ -445,16 +482,31 @@ func (d *diagnostic) eval(e *expr) *big.Int {
 		n.Add(a, b)
 	case "-":
 		n.Sub(a, b)
+	case "sumPowers":
+		if !a.IsInt64() || a.Int64() > int64(d.left) || !b.IsInt64() || b.Int64() > 1024 {
+			return nil
+		}
+		for i := int64(1); i <= a.Int64(); i++ {
+			d.left--
+			n.Add(n, new(big.Int).Exp(big.NewInt(i), b, nil))
+		}
+	case "gcd":
+		n.GCD(nil, nil, a, b)
 	case "pow":
 		// Avoid expanding an unbounded natural during witness search.
 		if !b.IsUint64() || b.Uint64() > 16384 || a.BitLen() > 16384 || b.Uint64()*uint64(a.BitLen()) > 65536 {
 			return nil
 		}
 		n.Exp(a, b, nil)
-	case "/":
-		n.Quo(a, b)
-	case "%":
-		n.Mod(a, b)
+	case "/", "%":
+		if b.Sign() == 0 {
+			return nil
+		}
+		if e.op == "/" {
+			n.Quo(a, b)
+		} else {
+			n.Mod(a, b)
+		}
 	case "*":
 		n.Mul(a, b)
 	default:

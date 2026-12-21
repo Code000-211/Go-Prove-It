@@ -34,6 +34,13 @@ go run ./cmd/gpi check -spec "$control" -sha256 "$digest"
 go run ./cmd/gpi lean -spec "$control" -sha256 "$digest" > .build/Control.lean
 lean -DwarningAsError=true .build/Control.lean
 
+echo 'Checking control flow, termination and nonlinear recurrences'
+flow=examples/flow/gpi.json
+digest=cb809d22b802494109d99e688e40677b1b109627d9af195805d84a1cac4811ef
+go run ./cmd/gpi check -spec "$flow" -sha256 "$digest"
+go run ./cmd/gpi lean -spec "$flow" -sha256 "$digest" > .build/Flow.lean
+lean -DwarningAsError=true .build/Flow.lean
+
 echo 'Checking the original Go file and the Lean implementation'
 go generate ./...
 go test -count=1 ./...

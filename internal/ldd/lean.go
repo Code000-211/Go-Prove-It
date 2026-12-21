@@ -16,6 +16,18 @@ func (e *expr) lean() string { return leanModel{}.term(e) }
 
 func (r leanModel) term(e *expr) string {
 	switch e.op {
+	case "slot":
+		name := fmt.Sprintf("_v%d", e.index)
+		if e.bits == 0 {
+			return "(" + name + " = 1)"
+		}
+		return name
+	case "term":
+		return projection("("+r.prefix+"_ref"+r.inputs+" "+r.term(e.args[0])+")", e.group, e)
+	case "refIndex":
+		return "_k"
+	case "refValue":
+		return projection("_old", e.group, e)
 	case "prefix":
 		return "_k"
 	case "iter":
@@ -44,6 +56,8 @@ func (r leanModel) term(e *expr) string {
 		return fmt.Sprintf("(%s_find _xs%d %s %s)", r.prefix, e.index, encodeState(r.term(key), key.bits), r.term(e.args[0]))
 	case "sum":
 		return fmt.Sprintf("(%s_sum _xs%d %s)", r.prefix, e.index, r.term(e.args[0]))
+	case "sumPowers":
+		return "(" + r.prefix + "_powers " + r.term(e.args[1]) + " " + r.term(e.args[0]) + ")"
 	case "sumSquares":
 		x := r.term(e.args[0])
 		return fmt.Sprintf("(%[1]s * (%[1]s + 1) * (2 * %[1]s + 1) / 6)", x)
@@ -52,6 +66,8 @@ func (r leanModel) term(e *expr) string {
 		return "(" + x + " * " + x + ")"
 	case "factorial":
 		return "(" + r.prefix + "_factorial " + r.term(e.args[0]) + ")"
+	case "gcd":
+		return "(Nat.gcd " + r.term(e.args[0]) + " " + r.term(e.args[1]) + ")"
 	case "pow":
 		return "(" + r.term(e.args[0]) + " ^ " + r.term(e.args[1]) + ")"
 	case "triangle":
@@ -101,7 +117,9 @@ func (r leanModel) term(e *expr) string {
 		if e.bits > 0 {
 			mod := fmt.Sprintf("(2 ^ %d)", e.bits)
 			if e.op == "-" {
-				a += " + " + mod
+				// Put the symbolic operand last so Lean does not unfold a
+				// machine modulus into billions of Nat successors.
+				a = mod + " + " + a
 			}
 			return "((" + a + " " + e.op + " " + b + ") % " + mod + ")"
 		}
@@ -149,6 +167,9 @@ func (t *target) proof(id int) string {
 	var out strings.Builder
 	r := t.model(fmt.Sprintf("gpi%d", id))
 	r.definitions(&out, t)
+	if t.flow != nil {
+		r.flowDefinitions(&out, t, true)
+	}
 	fmt.Fprintf(&out, "theorem gpi%d", id)
 	for i, w := range t.widths {
 		fmt.Fprintf(&out, " (x%d : Nat) (_h%d : %s)", i, i, bound(i, w))
@@ -168,8 +189,12 @@ func (t *target) proof(id int) string {
 			fmt.Fprintf(&out, "    %s ∧\n", r.conjunction(checks))
 		}
 	}
-	fmt.Fprintf(&out, "    %s := by\n", equal(r.term(t.impl), r.term(t.spec), t.result))
-	r.prove(&out, t)
+	if t.flow != nil {
+		r.proveFlow(&out, t)
+	} else {
+		fmt.Fprintf(&out, "    %s := by\n", equal(r.term(t.impl), r.term(t.spec), t.result))
+		r.prove(&out, t)
+	}
 	fmt.Fprintf(&out, "#print axioms gpi%d\n", id)
 	return out.String()
 }
@@ -180,6 +205,12 @@ func (t *target) refutation(inputs []string, got, want string) string {
 	var out strings.Builder
 	r := t.model("witness")
 	r.definitions(&out, t)
+	if t.flow != nil {
+		r.defineWitness(&out, t)
+	}
+	if got == cycleResult {
+		out.WriteString(cycleProof)
+	}
 	out.WriteString("theorem witness :\n")
 	for i, v := range inputs {
 		if v == "true" {
@@ -212,13 +243,19 @@ func (t *target) refutation(inputs []string, got, want string) string {
 		add(t.specSafety)
 		w := (&expr{op: "lit", value: want}).lean()
 		claims = append(claims, equal(r.term(t.spec), w, t.result))
-		if got == panicResult {
+		if t.flow != nil {
+			claims = append(claims, r.flowClaims(t, got, w)...)
+		} else if got == panicResult {
 			claims = append(claims, "¬ ("+r.conjunction(t.safety)+")")
 		} else {
 			add(t.safety)
 			g := (&expr{op: "lit", value: got}).lean()
 			claims = append(claims, equal(r.term(t.impl), g, t.result), "¬ "+equal(g, w, t.result))
 		}
+	}
+	if got == cycleResult {
+		r.proveCycle(&out, t, claims)
+		return out.String()
 	}
 	fmt.Fprintf(&out, "  %s := by\n", strings.Join(claims, " ∧\n  "))
 	if len(t.folds) == 1 && t.impl.op == "fold" && !t.indexed && len(t.impl.args) == 3 && t.impl.progress(0, t.impl.args[0]) != nil {

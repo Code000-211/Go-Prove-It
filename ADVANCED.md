@@ -135,13 +135,94 @@ The contract `wrap32(indexOf(xs, key))` covers an empty slice, no match, duplica
 
 In a contract, subtraction saturates at zero. Thus `sumSquares(n - 1)` covers the half-open traversal `0 <= i < n`, including `n = 0`. Use `wrap8`, `wrap16`, `wrap32` or `wrap64` for the intended result width. Each Go operation still wraps at its own word width. A Go expression such as `a * b / 2` can overflow before division even when the final mathematical answer fits.
 
-The synthesizer tries polynomial increments through degree three in the current index, including products of resolved counters. It also recognizes repeated multiplication by a fixed factor or by the next index. Lean checks the finite differences or product recurrence. More complex dependencies can remain `unproved`. A timeout, an unavailable invariant or an inconclusive witness search cannot earn `proved`.
+The synthesizer tries polynomial increments in the current index, including products of resolved counters. It uses closed forms through degree three and general power sums above that. It also recognizes repeated multiplication by a fixed factor or by the next index. Lean checks the finite differences or product recurrence. More complex dependencies can remain `unproved`. A timeout, an unavailable invariant or an inconclusive witness search cannot earn `proved`.
+
+## While loops, labels and goto
+
+Use [these ten functions](examples/flow/flow.go) with their [contracts](examples/flow/gpi.json) and [Go tests](examples/flow/flow_test.go). All ten cover the full input domain. Run them from the repository root.
+
+```sh
+go run ./cmd/gpi check -spec examples/flow/gpi.json -json
+go run ./cmd/gpi lean -spec examples/flow/gpi.json > Flow.lean
+lean -DwarningAsError=true Flow.lean
+go test ./examples/flow
+```
+
+| Example | What the proof checks |
+| --- | --- |
+| `GCD` | Euclid's algorithm preserves the greatest common divisor. Each remainder has a nonzero divisor and is strictly smaller than it. |
+| `Reduce` | Repeated division by two terminates and preserves positivity for nonzero inputs. |
+| `Capped` | A conjunction of two comparisons stops at the smaller limit. |
+| `RowsDone` | A labeled break leaves both loops at the sixth column. |
+| `OffDiagonal` | A labeled continue advances the outer counter and skips the row's final increment. |
+| `Triple` | A backward jump repeats a countdown and a forward jump exits. |
+| `FirstIf` | A forward jump bypasses an unsafe slice access. |
+| `Fifth` | The fifth powers of the one-based indices sum modulo 2³². |
+| `SquareAgain` | Repeated squaring computes `wrap32(pow(seed, pow(2, n)))`. |
+| `Coupled` | Both assignments read the previous pair. Their product feeds back into the next pair. |
+
+Go spells a while loop `for condition { ... }`. The condition may use any supported Boolean expression. The checker also handles `for { ... }`, ordinary loop exits, `break Label`, `continue Label` and forward or backward `goto`. Go's type checker checks the legality of the jump first. A jump to a labeled `for` runs the initializer again. A labeled continue executes the target loop's post statement, if present, before the next test. Integer and slice ranges capture their bounds when the range starts.
+
+The `control-flow` model translates the function into a deterministic state machine. A state records the current loop test or backward jump target and the local values. A transition runs until the next such point, a return, a failed safety check or a value outside the model. The latter two cannot satisfy a return contract. A path with no cycles can finish directly in the initial state.
+
+The generated theorem asserts that **some finite number of transitions reaches the specified result**. Lean checks the initial state, preservation of the candidate invariant, a strict decrease on each continuing transition and the value on every exit. Strong induction on a natural number proves termination. There is no iteration bound. A repeated active state can yield a `counterexample` with `got` equal to `nontermination`. The kernel checks the repeated state and proves that every finite run stays active. The JSON `cycle.start` and `cycle.period` count transitions between control points. A timeout or exhausted search leaves the contract `unproved`.
+
+### Supplying proof hints
+
+The checker tries distances to guard thresholds, countdowns, prefix values, nested loop order and first exit conditions. It also recognizes the preserved gcd in Euclid's algorithm. For a more involved loop, the optional `loops` array supplies candidates. For example, `Reduce` has the following contract.
+
+```json
+{
+  "file": "examples/flow/flow.go",
+  "package": "flow",
+  "signature": "Reduce(n uint32) uint32",
+  "expect": "min(n, 1)",
+  "loops": [
+    {
+      "at": "#1",
+      "invariant": "n <= old(n) && (n != 0 || old(n) == 0)",
+      "decreases": "n"
+    }
+  ]
+}
+```
+
+* `at` is a Go label or a one-based control point such as `#1`, in source order. Count each loop test and each backward `goto` target. A label directly at a loop test shares that point. A label before an initializer can be a separate point. Use numbers to disambiguate.
+* `invariant` is a Boolean expression that must hold whenever execution reaches this point. It replaces the automatically proposed relation at that point. The checker also proves the word bounds. In a hint, names refer to current values, `old(n)` to an original scalar input and `counter()` to the range index or a recognized progress variable. In `expect`, parameter names always denote original inputs.
+* `decreases` is a natural expression. Supplying a measure at every point defines a global ranking function, useful when jumps cross loop boundaries. Otherwise the checker combines local measures with the nesting order and proves the resulting comparison on every edge.
+* At least one of the two hints is required per entry. A false invariant or a constant measure on a reachable cycle fails the check. Hints cannot remove inputs from the theorem. Only `max` narrows the reviewed domain.
+
+The graph translator accepts scalar assignments, including simultaneous updates and unsigned division or remainder with a variable divisor. A zero divisor on an executed path is a panic. It requires distinct local names and fresh range variables. Range indices are read-only. Signed `int` is limited to nonnegative indices with checked unit updates. Crossing that boundary prevents a proof. The translator limits graphs to 32 slots, 32 control points and 4,096 instruction visits during symbolic path expansion. These limits apply to generated code size. `switch`, `defer`, arbitrary function calls and mutable collections remain unsupported.
+
+## Nonlinear recurrences
+
+For a fixed positive decimal degree `d`, `sumPowers(n, d)` sums `i^d` over `1 ≤ i ≤ n`. The zero-length sum is zero. The polynomial synthesizer collects coefficients in the current index and uses a power sum for each higher degree. It can also use induction directly on a product such as repeated squaring.
+
+For a nonlinear dependency without a convenient closed form, define an independent vector of natural numbers in the contract. The following excerpt describes `Coupled`. The implementation uses `x, y = y, x*y+x+1`. The contract uses the factored expression.
+
+```json
+{
+  "expect": "term(n, 0)",
+  "recurrence": {
+    "base": ["a", "b"],
+    "step": ["prev(1)", "wrap32(prev(0) * (prev(1) + 1) + 1)"]
+  }
+}
+```
+
+The two arrays have equal length from 1 through 32. `base` gives the initial vector. Each `step` expression can use the original inputs, the zero-based `index()` of the step and any prior component `prev(j)`. All components update simultaneously. Use `term(k, j)` for component `j` after `k` steps in the expectation or a loop invariant. Components are numbered from zero. Arithmetic uses natural numbers, so specify any desired wrapping explicitly. Direct indexed reads in hints and recurrence definitions, recursive references to `term` inside the definition and nested `term` indices are rejected.
+
+The checker proposes a correspondence between changing slots and components in declaration order, skipping the progress variable. A custom invariant can give a different correspondence. Lean checks the translated Go assignments against the separate reference recurrence. A proof establishes agreement with that reference, so review the recurrence just as carefully as any other expectation.
+
+Arbitrary products of supported expressions can be written within the expression budget. The checker cannot infer or prove every nonlinear identity or termination argument. An inconclusive result remains `unproved`. Syntax outside the modeled fragment yields `unsupported`.
 
 ## Supported loops and recursion
 
+The following rules describe the specialized induction model. The [control-flow model](#while-loops-labels-and-goto) handles while loops and labeled jumps. A loop hint or reference recurrence also selects that model.
+
 * Counted loops start at zero, compare with `<` and increment by one. The limit can be a constant, an unsigned input or `len(xs)`. Range loops can iterate over a slice or a supported nonnegative integer limit.
 * Inner loops can also use an enclosing index `i`, a named unsigned slice element, an element such as `xs[i]` or a minimum such as `min(i, columns)`. The forms `j <= i`, `j < i+1` and `range i+1` include the diagonal. The enclosing index stays strictly below the maximum of its type. An inclusive comparison against an ordinary parameter can overflow the counter and is rejected.
-* Bodies support fresh scalar locals, `if` and `if/else` blocks, and scalar updates using `=`, `+=`, `-=`, `*=`, `++` or `--`. Each iteration initializes its own locals. Shadowing and assignments to active indices, range values or limits are rejected. Unlabeled `break`, unlabeled `continue` and single-value returns are supported. Labeled jumps, `goto`, `switch`, `defer` and arbitrary while-style loops are outside this model.
+* Bodies support fresh scalar locals, `if` and `if/else` blocks, and scalar updates using `=`, `+=`, `-=`, `*=`, `++` or `--`. Each iteration initializes its own locals. Shadowing and assignments to active indices, range values or limits are rejected. Unlabeled `break`, unlabeled `continue` and single-value returns are supported. The checker routes labeled jumps and `goto` to the control-flow model.
 * Go multiplication can use two variable unsigned operands. Division and remainder require a positive constant divisor. A contract uses decimal literals for these divisors. General nonlinear updates and arbitrary mutually dependent states can exceed the inference rules.
 * Scalar recursion begins with `if n == 0 { return base }` and ends with a return expression containing one direct call to `F(n-1, ...)`. The first parameter must be unsigned. Other scalar arguments must be passed through unchanged. The translator checks that the argument decreases and that the step makes only one self-call.
 * The 256-node expression limit applies to the symbolic recurrence, including the base and one step. Projections of the same loop share its definition. The proof size does not grow with the number of iterations. Some additional countdown and recursive slice patterns are recognized below.

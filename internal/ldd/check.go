@@ -9,7 +9,14 @@ import (
 	"time"
 )
 
+// Cycle counts transitions between cutpoints in the translated graph.
+type Cycle struct {
+	Start  int `json:"start"`
+	Period int `json:"period"`
+}
+
 type Result struct {
+	Cycle *Cycle `json:"cycle,omitempty"`
 	Contract
 	Model      string            `json:"model,omitempty"`
 	Line       int               `json:"line,omitempty"`
@@ -61,6 +68,8 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 	if err == nil {
 		r.Status = "proved"
 		switch {
+		case t.flow != nil:
+			r.Model = "control-flow"
 		case t.induction != "" || len(t.folds) > 0:
 			r.Model = "induction"
 		case t.forked:
@@ -80,6 +89,9 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 	if t.induction != "" {
 		return r
 	}
+	if t.flow != nil {
+		r.Detail += " (could not prove the exit value, safety, invariant or strict decrease)"
+	}
 	t.sampleSlices()
 	inputs, got, want := t.findWitness(t.hints(log))
 	if inputs == nil {
@@ -98,6 +110,9 @@ func Check(ctx context.Context, c Contract, id int, timeout time.Duration) Resul
 		r.Status = "unsupported"
 		r.Detail = fmt.Sprintf("expect indexes a slice out of bounds at %v", r.Inputs)
 		return r
+	}
+	if got == cycleResult {
+		r.Cycle = &Cycle{Start: t.flow.witness.steps, Period: t.flow.witness.period}
 	}
 	r.Got, r.Want = got, want
 	return r

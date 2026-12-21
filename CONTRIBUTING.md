@@ -15,7 +15,7 @@ Format Go changes with `gofmt`. Keep generated bindings, native binaries and too
 
 Run `go test ./cmd/gpi ./internal/ldd` for a focused check. The CLI integration test builds a temporary consumer module and independently checks an overflow witness. It needs Lean to run.
 
-Review [gpi.json](gpi.json) separately from implementation changes. The workflow pins its SHA-256. The verification script also pins the [advanced examples](examples/advanced/gpi.json), [induction examples](examples/induction/gpi.json), [nested loop examples](examples/nested/gpi.json) and [loop exit examples](examples/control/gpi.json). An intentional requirement change needs an updated digest after review. Keep [LDD.md](LDD.md), [ADVANCED.md](ADVANCED.md) and the CLI tests aligned with the modeled language.
+Review [gpi.json](gpi.json) separately from implementation changes. The workflow pins its SHA-256. The verification script also pins the [advanced examples](examples/advanced/gpi.json), [induction examples](examples/induction/gpi.json), [nested loop examples](examples/nested/gpi.json), [loop exit examples](examples/control/gpi.json) and [control flow examples](examples/flow/gpi.json). An intentional requirement change needs an updated digest after review. Keep [LDD.md](LDD.md), [ADVANCED.md](ADVANCED.md) and the CLI tests aligned with the modeled language.
 
 ## Changing a proof
 

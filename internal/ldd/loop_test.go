@@ -142,7 +142,7 @@ func TestLoopBoundIsStable(t *testing.T) {
 		{"for i:=range n {for range i {i++}}", nil},
 		{"for i:=0;i<3;i-- {s++}", nil},
 		{"for i:=0;i<=3;i++ {s++}", nil},
-		{"outer: for i:=0;i<3;i++ {if i==0{break outer};s++}", nil},
+		{"outer: for i:=0;i<3;i++ {if i==0{break outer};panic(1)}", nil},
 		{"for range n {panic(1)}", map[string]uint64{"n": 0}},
 		{"for range n {s++}", map[string]uint64{"n": 256}},
 		{"for range n {s++}", map[string]uint64{"unknown": 4}},

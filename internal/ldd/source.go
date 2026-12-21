@@ -19,12 +19,14 @@ import (
 
 // Contract pins a target independently of the implementation under review.
 type Contract struct {
-	File      string            `json:"file"`
-	Package   string            `json:"package"`
-	Signature string            `json:"signature"`
-	Expect    string            `json:"expect"`
-	Fields    []string          `json:"fields,omitempty"`
-	Max       map[string]uint64 `json:"max,omitempty"`
+	File       string            `json:"file"`
+	Package    string            `json:"package"`
+	Signature  string            `json:"signature"`
+	Expect     string            `json:"expect"`
+	Fields     []string          `json:"fields,omitempty"`
+	Max        map[string]uint64 `json:"max,omitempty"`
+	Loops      []LoopHint        `json:"loops,omitempty"`
+	Recurrence *Recurrence       `json:"recurrence,omitempty"`
 }
 
 type target struct {
@@ -53,6 +55,9 @@ type target struct {
 	indexed            bool
 	recursive          *expr
 	forked             bool
+	flow               *flow
+	series             *series
+	hint               *flowHead
 }
 
 var widths = map[string]int{"uint8": 8, "uint16": 16, "uint32": 32, "uint64": 64, "bool": 0}
@@ -269,7 +274,7 @@ func (t *target) lower() error {
 	if err != nil {
 		return fmt.Errorf("invalid expect: %w", err)
 	}
-	if proof, ok := t.inductionProof(); ok {
+	if proof, ok := t.inductionProof(); ok && len(t.contract.Loops) == 0 && t.contract.Recurrence == nil {
 		t.induction = proof
 		return nil
 	}
@@ -294,8 +299,16 @@ func (t *target) lower() error {
 		return err
 	}
 
-	t.impl, err = t.lowerBody(goVars)
+	if t.needsFlow() || t.contract.Recurrence != nil {
+		t.indexed = len(t.sequences) > 0
+		err = t.lowerFlow(goVars)
+	} else {
+		t.impl, err = t.lowerBody(goVars)
+	}
 	if err != nil {
+		return err
+	}
+	if err := t.lowerSeries(mathVars); err != nil {
 		return err
 	}
 	t.spec, err = t.lowerExpr(expect, mathVars, nil)
@@ -304,6 +317,11 @@ func (t *target) lower() error {
 	}
 	if (t.spec.bits == 0) != (t.result == 0) {
 		return fmt.Errorf("expect has the wrong result type")
+	}
+	if t.flow != nil {
+		if err := t.flowInvariants(mathVars); err != nil {
+			return err
+		}
 	}
 	if len(t.names) > 32 {
 		return fmt.Errorf("maximum of 32 symbolic inputs exceeded")
@@ -320,7 +338,7 @@ func (t *target) lower() error {
 			return fmt.Errorf("recurrence exceeds 256 expanded nodes")
 		}
 	}
-	if !withinLimit(t.impl) || !withinLimit(t.spec) {
+	if t.impl != nil && !withinLimit(t.impl) || !withinLimit(t.spec) {
 		return fmt.Errorf("expression exceeds 256 expanded nodes")
 	}
 	return nil

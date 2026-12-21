@@ -206,7 +206,19 @@ func (t *target) sampleSlices() {
 		}
 	}
 	visit(t.spec)
-	visit(t.impl)
+	if t.flow != nil {
+		t.flow.expressions(visit)
+	} else {
+		visit(t.impl)
+	}
+	if t.series != nil {
+		for _, x := range t.series.base {
+			visit(x)
+		}
+		for _, x := range t.series.step {
+			visit(x)
+		}
+	}
 	for _, set := range [][]*expr{t.safety, t.specSafety, t.assumptions} {
 		for _, c := range set {
 			visit(c)

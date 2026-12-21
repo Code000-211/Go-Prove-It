@@ -63,7 +63,7 @@ func TestNestedScope(t *testing.T) {
 		"(n,m uint8) uint8 {var s uint8;for i:=range n {for j:=uint8(0);j<min(i,m);j++ {m++;s++}};return s}",
 		"(n uint8) uint8 {var s uint8;for range n {for range n+1 {s++}};return s}",
 		"(xs []uint8) uint8 {var s uint8;for _,v:=range xs {for range v {v++;s++}};return s}",
-		"(n uint8) uint8 {var s uint8;outer: for range n {for range n {if s>1 {continue outer};s++}};return s}",
+		"(n uint8) uint8 {var s uint8;outer: for i:=range n {for range n {if s>1 {continue outer};i++;s++}};return s}",
 	} {
 		if _, err := prepare(exampleContract(t, src, "0", nil)); err == nil {
 			t.Errorf("accepted %s", src)

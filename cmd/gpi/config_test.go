@@ -53,3 +53,28 @@ func TestMaxContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestProofHintSchema(t *testing.T) {
+	const prefix = `{"version":1,"contracts":[{"file":"p.go","package":"p","signature":"F(n uint32) uint32","expect":"term(n,0)",`
+	parse := func(field string) (config, error) { return decode([]byte(prefix + field + `}]}`)) }
+	c, err := parse(`"loops":[{"at":"Outer","invariant":"i <= n","decreases":"n - i"}],"recurrence":{"base":["0"],"step":["prev(0)+index()"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := c.Contracts[0]
+	if len(rule.Loops) != 1 || rule.Loops[0].At != "Outer" || rule.Recurrence == nil || rule.Recurrence.Step[0] != "prev(0)+index()" {
+		t.Fatal("lost proof hints")
+	}
+	for _, field := range []string{
+		`"loops":[{"at":"#1","at":"#2"}]`,
+		`"loops":[{"at":"#1","assume":"false"}]`,
+		`"loops":[{"at":"#1","invariant":true}]`,
+		`"recurrence":{"base":[],"base":[],"step":[]}`,
+		`"recurrence":{"base":[1],"step":["1"]}`,
+		`"recurrence":{"base":["0"],"Step":["1"]}`,
+	} {
+		if _, err := parse(field); err == nil {
+			t.Errorf("accepted %s", field)
+		}
+	}
+}

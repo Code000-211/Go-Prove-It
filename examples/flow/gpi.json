@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "GCD(a, b uint64) uint64",
+      "expect": "gcd(a,b)"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "Reduce(n uint32) uint32",
+      "expect": "min(n, 1)",
+      "loops": [
+        {
+          "at": "#1",
+          "invariant": "n <= old(n) && (n != 0 || old(n) == 0)",
+          "decreases": "n"
+        }
+      ]
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "Capped(n, limit uint32) uint32",
+      "expect": "min(n, limit)"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "RowsDone(rows, columns uint32) uint32",
+      "expect": "choose(columns > 5, 0, rows)"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "OffDiagonal(rows, columns uint32) uint32",
+      "expect": "rows - columns",
+      "loops": [
+        {
+          "at": "Outer",
+          "invariant": "i <= rows && count == i - columns"
+        },
+        {
+          "at": "#2",
+          "invariant": "i < rows && j <= columns && j <= i && count == i - columns"
+        }
+      ]
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "Triple(n uint32) uint32",
+      "expect": "wrap32(3 * n)"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "FirstIf(xs []uint8, enabled bool) uint8",
+      "expect": "choose(enabled && len(xs) > 0, xs[0], 0)"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "Fifth(n uint32) uint32",
+      "expect": "wrap32(sumPowers(n, 5))"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "SquareAgain(n, seed uint32) uint32",
+      "expect": "wrap32(pow(seed, pow(2, n)))"
+    },
+    {
+      "file": "examples/flow/flow.go",
+      "package": "flow",
+      "signature": "Coupled(n, a, b uint32) uint32",
+      "expect": "term(n, 0)",
+      "recurrence": {
+        "base": [
+          "a",
+          "b"
+        ],
+        "step": [
+          "prev(1)",
+          "wrap32(prev(0) * (prev(1) + 1) + 1)"
+        ]
+      }
+    }
+  ]
+}

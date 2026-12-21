@@ -2,6 +2,9 @@
 set -eu
 cd "$(dirname "$0")"
 
+echo "Checking gpi.json contracts"
+go run ./cmd/gpi check
+
 echo 'Checking the original Go file and the Lean implementation'
 go generate ./...
 go test -count=1 ./...

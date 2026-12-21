@@ -1,10 +1,41 @@
 # Go Prove It
 
-Call Lean 4 from Go and see how a proof can catch a bug in handwritten Go code.
+Specify what a Go function should do, then use Lean 4 to check whether the implementation meets that contract for every input in the supported types.
 
-This experimental project has two parts. A generator turns exported Lean functions into typed Go wrappers. A separate verifier reads a small Go range check and proves that it agrees with the Lean implementation for every possible input.
+## Check your own Go project
 
-## Try it
+Install Go 1.22 or newer and [Lean 4.37.1](https://lean-lang.org/install/). From your Go module root, replace the example file and function with yours.
+
+```sh
+go install github.com/Code000-211/Go-Prove-It/cmd/gpi@latest
+gpi init quota.go Remaining
+```
+
+Set `expect` in the generated `gpi.json`. This [example](examples/quota/quota.go) requires remaining capacity to stop at zero.
+
+```json
+{
+  "version": 1,
+  "contracts": [
+    {
+      "file": "quota.go",
+      "package": "quota",
+      "signature": "Remaining(limit, used uint32) uint32",
+      "expect": "limit - used"
+    }
+  ]
+}
+```
+
+Run `gpi check` or `gpi check -json` for an agent. The checker models Go arithmetic at the declared word width. Specifications use natural numbers. With a naive subtraction, a limit of 0 and usage of 1 would produce 4294967295 in Go instead of the required 0.
+
+The CLI supports a small, pure subset of Go with unsigned integers, Booleans, local bindings and conditional returns. It generates proof obligations directly from source. There are no application dependencies or cgo requirements for the CLI. The translator and compilers are trusted. A successful check covers the listed contracts only.
+
+**[Lean-driven development guide](LDD.md)** · [Agent instructions](AGENTS.md) · [Example contracts](gpi.json) · [GitHub Action](action.yml)
+
+## Run the Lean-to-Go bridge and original demo
+
+The separate bridge generates typed wrappers that call Lean in process. The original range-check example also checks reconstruction of one exact source file.
 
 Use Linux with Go 1.22 or newer, GCC, cgo enabled and [Elan](https://lean-lang.org/install/). The [toolchain file](lean-toolchain) selects Lean 4.37.1. The tested platform is Linux/amd64 with Go 1.26.12.
 
@@ -39,7 +70,7 @@ sh verify.sh
 
 Lean proves the original and a second correct implementation. The script then removes the overflow guard in a temporary copy. Lean proves a counterexample and Go runs the faulty code on that input. A passing run ends with the faulty version returning true and the Lean version returning false.
 
-The [verification guide](VERIFICATION.md) describes the small Go grammar, the arithmetic model, and the trust boundary. The proof covers this function under that model. Other Go code, the compilers and the cgo interface remain outside the proof.
+The [original verification guide](VERIFICATION.md) describes the small Go grammar, the arithmetic model, and the trust boundary. The proof covers this function under that model. Other Go code, the compilers and the cgo interface remain outside the proof.
 
 ## Use the bridge
 

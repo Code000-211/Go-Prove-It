@@ -1,6 +1,8 @@
 # Does Lean check the implementation?
 
-Yes, for one small Go function under an explicit model of Go arithmetic. The project has two independently written implementations of the same range check.
+This page documents the original exact-source experiment. For the reusable command that checks functions in other projects, see [Lean-driven development](LDD.md).
+
+Here we check one small Go function under an explicit model of Go arithmetic. The project has two independently written implementations of the same range check.
 
 * [`lean.InBounds`](LeanGo.lean) calls the executable Lean definition through cgo. The theorem `inBounds_iff` refers directly to that definition.
 * [`bounds.InBounds`](bounds/bounds.go) runs entirely in Go. Lean reads the source file during verification. You can use this package without cgo after checking it.
@@ -13,7 +15,7 @@ Use Linux with a C compiler, cgo, Go 1.22 or later, and the Lean version in `lea
 sh verify.sh
 ```
 
-The script generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
+The script checks [gpi.json](gpi.json), generates the bridge, checks the proofs, tests the compiled implementations, and checks two temporary variants under `.build/`. Your Go source stays unchanged.
 
 | Go expression after `return` | Result |
 | --- | --- |

@@ -15,13 +15,13 @@ jobs:
         with:
           go-version: '1.26.x'
           cache: false
-      - name: Install pinned Lean toolchain
-        run: |
-          version=$(sed 's/^.*:v//' lean-toolchain)
-          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst" -o "$RUNNER_TEMP/lean.tar.zst"
-          echo "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c -
-          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - name: Verify the reviewed contracts
+        uses: ./
+        with:
+          spec-sha256: '5234c001978d275057f7321607611b2fef9582c358470a32446583cd7db50f05'
+      - name: Replay generated theorems
+        run: go run ./cmd/gpi lean | lean -DwarningAsError=true --stdin
+        shell: bash
       - name: Check proofs, compiled results and overflow regression
         run: sh verify.sh
       - name: Check formatting, static analysis and races

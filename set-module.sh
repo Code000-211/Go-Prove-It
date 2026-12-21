@@ -9,6 +9,6 @@ new="github.com/$1"
 old=$(go list -m -f '{{.Path}}')
 escaped=$(printf '%s' "$old" | sed 's/[.]/[.]/g')
 go mod edit -module="$new"
-sed -i "s|$escaped|$new|g" lean_test.go cmd/demo/main.go proof/testdata/witness_test.go README.md
-gofmt -w lean_test.go cmd/demo/main.go proof/testdata/witness_test.go
+sed -i "s|$escaped|$new|g" lean_test.go cmd/demo/main.go proof/testdata/witness_test.go cmd/gpi/config.go cmd/gpi/main.go README.md
+gofmt -w lean_test.go cmd/demo/main.go proof/testdata/witness_test.go cmd/gpi/config.go cmd/gpi/main.go
 echo "Module set to $new"

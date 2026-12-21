@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "file": "bounds/bounds.go",
+      "package": "bounds",
+      "signature": "InBounds(offset, count, size uint64) bool",
+      "expect": "offset + count <= size"
+    },
+    {
+      "file": "examples/quota/quota.go",
+      "package": "quota",
+      "signature": "Remaining(limit, used uint32) uint32",
+      "expect": "limit - used"
+    },
+    {
+      "file": "examples/quota/quota.go",
+      "package": "quota",
+      "signature": "Admit(active bool, used, request, limit uint16) bool",
+      "expect": "active && used + request <= limit"
+    },
+    {
+      "file": "examples/quota/quota.go",
+      "package": "quota",
+      "signature": "Charge(items uint32) uint32",
+      "expect": "min(3 * items, 3000)"
+    }
+  ]
+}
